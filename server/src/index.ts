@@ -54,6 +54,7 @@ try {
   const app = buildApp({
     context,
     accessPassword: config.accessPassword,
+    allowedHosts: [config.host],
   });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

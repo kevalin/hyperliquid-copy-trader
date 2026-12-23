@@ -40,7 +40,7 @@
 - [x] 6.3 实现启动编排：先恢复所有非终态订单意图（prepared/submitting/acked/uncertain）并等待仓位确认，再并行恢复 `running` 自动对账与 `closing` 继续平仓，保持 `paused/stopped`，失败隔离汇总；生产入口接入真实加密/SQLite/HL 适配/行情缓存/启动编排；集成测试验证重启不重复下单、未知意图持续阻塞与状态恢复
 - [x] 6.4 实现看板 API：余额（标准账户加现货 USDC、统一账户不重复计入）、仓位+标记价、挂单、成交历史（去重倒序、分页、`userFillsByTime` 时间筛选）；4s 看板/8s 成交缓存与上游失败时降级返回最近成功数据并标记 stale；单测覆盖统一账户口径、排序/分页/不重复、缓存刷新与降级
 - [x] 6.5 实现对比与执行日志 API：对比集合取 leader 主永续持仓、followed、locked 并集（不混入手动币），锁定行目标/偏差为 null 并标记 `isLocked`，缺失行情目标不可用；日志字段完整、按任务/钱包/币种/结果/触发源筛选分页、最新在前、删除钱包后名称快照仍可读、定时对账重复跳过去重而事件跳过保留；集成测试覆盖锁定/解锁更新、缺失行情、删除钱包日志与定时去重
-- [ ] 6.6 实现访问控制与请求防护：可选 Basic Auth 恒定时间比较、失败限速、写接口 JSON/Origin/Host 校验与 `Cache-Control: no-store`；集成测试覆盖未认证、跨站拒绝与本地调试
+- [x] 6.6 实现访问控制与请求防护：可选 Basic Auth（SHA-256 摘要后 `timingSafeEqual` 避免长度侧信道）、按 IP 渐进失败限速 401/429 + Retry-After、写接口仅 JSON、Host 白名单与 Origin/Sec-Fetch-Site 同源校验、全局 `Cache-Control: no-store` 与 `nosniff`；集成测试覆盖未认证、正确凭据、限速解锁、跨站拒绝、非法 Host/Content-Type 与本地调试
 
 ## 7. 控制台前端
 

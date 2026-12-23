@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { AppContext } from "./context.js";
 import { TaskLifecycleError } from "./engine/taskLifecycle.js";
 import { HttpError } from "./http/errors.js";
+import { registerSecurity } from "./http/security.js";
 import {
   registerComparisonRoutes,
   registerLogRoutes,
@@ -14,10 +15,20 @@ import { registerWalletRoutes } from "./routes/wallets.js";
 export interface BuildAppOptions {
   readonly context?: AppContext | undefined;
   readonly accessPassword?: string | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly allowedHosts?: readonly string[] | undefined;
+  readonly maxAuthFailures?: number | undefined;
 }
 
 export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: false });
+
+  registerSecurity(app, {
+    accessPassword: options.accessPassword,
+    now: options.now,
+    allowedHosts: options.allowedHosts,
+    maxAuthFailures: options.maxAuthFailures,
+  });
 
   app.setNotFoundHandler((_request, reply) => {
     reply.status(404).send({
