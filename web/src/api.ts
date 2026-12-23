@@ -232,6 +232,20 @@ export interface LogsQuery {
   readonly pageSize?: number | undefined;
 }
 
+export interface KillAllTaskResult {
+  readonly taskId: number;
+  readonly status: string;
+  readonly closeError: string | null;
+  readonly error?: string;
+}
+
+export interface KillAllResult {
+  readonly results: KillAllTaskResult[];
+  readonly total: number;
+  readonly succeeded: number;
+  readonly failed: number;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -347,6 +361,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ closePositions }),
     }),
+
+  killAll: () =>
+    request<KillAllResult>("/api/emergency/kill-all", { method: "POST" }),
 
   getDashboard: (walletId: number) =>
     request<DashboardView>(`/api/wallets/${walletId}/dashboard`),

@@ -23,6 +23,7 @@ interface TasksPanelProps {
   readonly loading: boolean;
   readonly refreshReference: () => Promise<void>;
   readonly onGoToWallets: () => void;
+  readonly onOpenKillAll?: (() => void) | undefined;
 }
 
 type FormMode = "create" | "edit" | null;
@@ -86,6 +87,7 @@ export function TasksPanel({
   loading,
   refreshReference,
   onGoToWallets,
+  onOpenKillAll,
 }: TasksPanelProps) {
   const [formMode, setFormMode] = useState<FormMode>(null);
   const [editing, setEditing] = useState<CopyTask | null>(null);
@@ -274,14 +276,25 @@ export function TasksPanel({
             每个钱包最多配置一个任务。启动后按最新 Leader 仓位对账，停止并平仓只处理跟随币种。
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={openCreate}
-          disabled={wallets.length === 0}
-        >
-          创建任务
-        </button>
+        <div className="action-row">
+          {onOpenKillAll ? (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={onOpenKillAll}
+            >
+              紧急全停
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={openCreate}
+            disabled={wallets.length === 0}
+          >
+            创建任务
+          </button>
+        </div>
       </div>
 
       {wallets.length === 0 ? (
