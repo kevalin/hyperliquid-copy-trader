@@ -7,6 +7,7 @@ import {
 } from "../calculator.js";
 import type { AppDatabase } from "../db/index.js";
 import type {
+  AccountState,
   ExchangePort,
   LeaderPositionSnapshot,
   MarketMeta,
@@ -80,6 +81,7 @@ interface TaskRow {
   readonly max_leverage: number;
   readonly max_slippage: string;
   readonly sizing_mode: "fixed_ratio" | "equity_ratio";
+  readonly max_total_notional_usd: string | null;
   readonly coin_whitelist: string | null;
   readonly coin_blacklist: string | null;
   readonly status: string;
@@ -97,6 +99,7 @@ interface RoundContext {
   readonly signer: WalletSigner;
   readonly leader: LeaderPositionSnapshot;
   readonly followerPositions: Record<string, string>;
+  readonly accountPositions: AccountState["positions"];
   readonly marketByCoin: Map<string, MarketContext>;
   readonly effectiveRatio: string;
   readonly bypassBackoff: boolean;
@@ -320,6 +323,7 @@ export class TaskRunner {
       signer,
       leader,
       followerPositions,
+      accountPositions: account.positions,
       marketByCoin: new Map(),
       effectiveRatio,
       bypassBackoff: options.bypassBackoff === true,
@@ -543,7 +547,8 @@ export class TaskRunner {
     if (!firstLeg) {
       return null;
     }
-    if (!this.coinAllowed(task, coin) && !firstLeg.reduceOnly) {
+    const blockedLegModel = this.coinAllowed(task, coin) ? null : firstLeg;
+    if (blockedLegModel && !firstLeg.reduceOnly) {
       const blockedLeg = this.toSchedulerLeg(
         round,
         coin,
@@ -554,6 +559,26 @@ export class TaskRunner {
       );
       this.logSkipLeg(round, blockedLeg, "coin_filtered");
       return null;
+    }
+    if (!firstLeg.reduceOnly) {
+      const capacity = await this.checkTotalNotionalCapacity(
+        task,
+        round,
+        account.positions,
+        new Decimal(firstLeg.notionalUsd),
+      );
+      if (!capacity.ok) {
+        const blockedLeg = this.toSchedulerLeg(
+          round,
+          coin,
+          plan.posBefore,
+          plan.targetPos,
+          firstLeg,
+          original.triggeredAt ?? round.triggeredAt,
+        );
+        this.logSkipLeg(round, blockedLeg, capacity.reason);
+        return null;
+      }
     }
     return this.toSchedulerLeg(
       round,
@@ -894,6 +919,74 @@ export class TaskRunner {
     });
   }
 
+  private async checkTotalNotionalCapacity(
+    task: TaskRow,
+    round: RoundContext,
+    positions: AccountState["positions"],
+    additionalNotional: Decimal,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (!task.max_total_notional_usd) {
+      return { ok: true };
+    }
+    let cap: Decimal;
+    try {
+      cap = new Decimal(task.max_total_notional_usd);
+    } catch {
+      return { ok: true };
+    }
+    if (!cap.isFinite() || !cap.gt(0)) {
+      return { ok: true };
+    }
+    const current = await this.computeTotalNotional(round, positions);
+    if (current === null) {
+      return { ok: false, reason: "max_total_notional_unknown" };
+    }
+    if (current.plus(additionalNotional).gt(cap)) {
+      return { ok: false, reason: "max_total_notional" };
+    }
+    return { ok: true };
+  }
+
+  private async computeTotalNotional(
+    round: RoundContext,
+    positions: AccountState["positions"],
+  ): Promise<Decimal | null> {
+    let total = new Decimal(0);
+    for (const position of positions) {
+      let size: Decimal;
+      try {
+        size = new Decimal(position.szi);
+      } catch {
+        return null;
+      }
+      if (size.isZero()) {
+        continue;
+      }
+      let ctx = round.marketByCoin.get(position.coin);
+      if (!ctx) {
+        try {
+          const fetched = await this.market.getMarketContext(position.coin);
+          round.marketByCoin.set(position.coin, fetched);
+          ctx = fetched;
+        } catch {
+          return null;
+        }
+      }
+      let value: Decimal;
+      try {
+        const mark = new Decimal(ctx.markPx);
+        if (!mark.isFinite() || !mark.gt(0)) {
+          return null;
+        }
+        value = size.abs().times(mark);
+      } catch {
+        return null;
+      }
+      total = total.plus(value);
+    }
+    return total;
+  }
+
   private coinAllowed(task: TaskRow, coin: string): boolean {
     return isCoinAllowed(
       coin,
@@ -907,8 +1000,8 @@ export class TaskRunner {
       .prepare(
         `SELECT t.id, t.wallet_id, w.name AS wallet_name, t.leader_address,
                 t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
-                t.max_slippage, t.sizing_mode, t.coin_whitelist,
-                t.coin_blacklist, t.status, t.lock_baseline_ts
+                t.max_slippage, t.sizing_mode, t.max_total_notional_usd,
+                t.coin_whitelist, t.coin_blacklist, t.status, t.lock_baseline_ts
          FROM copy_tasks t
          JOIN wallets w ON w.id = t.wallet_id
          WHERE t.id = ?`,

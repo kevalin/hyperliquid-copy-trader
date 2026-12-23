@@ -16,7 +16,7 @@
 ## 4. 总敞口、币种过滤与防追高
 
 - [x] 4.1 实现币种白/黑名单过滤（黑名单优先）：拦截非 reduceOnly legs、允许减仓、写 `coin_filtered` 事件日志；单测覆盖白名单、黑名单优先、已有仓位仅减仓与运行中热更新（`riskConfig.ts` + `v2RiskControls.test.ts`）
-- [ ] 4.2 实现单钱包总敞口上限：`TaskRunner` 增加总名义计算与提交前门控（含 `replanIncrease` 最新账户重算）、日志 `max_total_notional`；单测覆盖触顶跳过、减仓释放额度后允许、超限仍可减仓、行情缺失保守阻止
+- [x] 4.2 实现单钱包总敞口上限：`TaskRunner` 增加总名义计算与提交前门控（含 `replanIncrease` 最新账户与标记价重算）、日志 `max_total_notional`；单测覆盖触顶跳过、减仓释放额度后允许、超限仍可减仓、行情缺失保守阻止
 - [ ] 4.3 实现防追高：`LeaderFill` 解析 `px`，`LeaderDataHub` 维护/查询最近成交参考价（供 runtime 使用）；新增共享 `PriceReferenceStore` 接入 runtime/TaskRunner，支持 `entryPx` 回退与无参考价放行；单测覆盖买卖方向不利偏移、阈值边界、减仓豁免与无参考价
 
 ## 5. 回撤熔断与紧急全平

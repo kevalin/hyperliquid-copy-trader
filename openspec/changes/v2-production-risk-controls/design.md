@@ -40,7 +40,7 @@ V1 采用状态收敛型对账：`TaskRunner` 每轮读取 Leader 与 Follower �
 ### 3. 单钱包总敞口、币种过滤与防追高
 
 - `maxTotalNotionalUsd` 约束钱包全部永续仓位总名义价值（以各币种最新标记价计算；缺失行情则保守阻止新开/加仓）。
-- 在 `TaskRunner.replanIncrease` 提交任何非减仓 leg 前，重读账户并计算当前总名义；若 `当前总名义 + 本腿名义 > maxTotalNotionalUsd`，跳过并记录 `max_total_notional`。减仓/平仓/反手平旧仓永远允许。初始 `buildLegs` 对单轮规划也执行同等门控，防止无 scheduler 重算路径漏过。
+- 在 `TaskRunner.replanIncrease` 提交任何非减仓 leg 前，重读账户并按最新标记价重算全部永续仓位总名义；若 `当前总名义 + 本腿名义 > maxTotalNotionalUsd`，跳过并记录 `max_total_notional`（任一已有仓位行情缺失则保守阻止并记录 `max_total_notional_unknown`）。减仓/平仓/反手平旧仓永远允许。所有增加风险 leg 在 `WalletScheduler` 中必经 `replanIncrease` 门控，因此初始 `buildLegs` 不做旧总名义预拒绝，避免同轮减仓释放的额度被误判。
 - 币种过滤：`coinWhitelist` 非空时仅允许白名单币种；`coinBlacklist` 永远排除（黑名单优先）。被过滤币种不执行开/加仓 legs，只允许 `reduceOnly` 减仓 legs；日志原因 `coin_filtered`。白/黑名单规范化大写、去重、去空白。
 - 防追高：`LeaderFill` 增加 `px` 解析；`LeaderDataHub` 维护最近成交参考价（按 `leader/coin`，保留最新买卖成交价与时间，供内存查询）。`CopyRuntime` 将每个 fill 的 `px` 写入共享 `PriceReferenceStore`；`TaskRunner` 在增加风险腿（`open/add/flip_open`）前，读取对应参考价并比较当前 `midPx` 相对 Leader 成交价的不利偏移：买单 `(mid - ref)/ref`，卖单 `(ref - mid)/ref`；超过 `maxPriceDriftPct` 则跳过 `price_drift_exceeded`。若没有参考价（重启后未收到 WS 成交）回退 Leader 当前仓位 `entryPx`（若 adapter 提供）；均无则不阻止（定时对账仍受单币种上限保护）。重启恢复后没有参考价时不误杀。
   - 为此 `LeaderPositionSnapshot` 可增加 `entryPrices?: Record<string, string>`，`HLAdapter` 从仓位 `entryPx` 填充。

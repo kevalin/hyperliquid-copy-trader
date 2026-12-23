@@ -377,3 +377,75 @@ describe("V2 coin filtering", () => {
     });
   });
 });
+
+describe("V2 total notional cap", () => {
+  it("blocks increases that would exceed the total notional cap", async () => {
+    const { db, exchange, runner } = setupRiskHarness({
+      maxTotalNotionalUsd: "1000",
+      leader: { positions: { BTC: "9", ETH: "2" } },
+      account: { positions: { BTC: "9" } },
+      markets: { BTC: { markPx: "100" }, ETH: { markPx: "100" } },
+    });
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "completed", submitted: 0 });
+    expect(exchange.placeCalls).toHaveLength(0);
+    expect(
+      db.raw
+        .prepare("SELECT coin, reason FROM execution_logs ORDER BY id DESC LIMIT 1")
+        .get(),
+    ).toEqual({ coin: "ETH", reason: "max_total_notional" });
+  });
+
+  it("allows an increase once an earlier reduction frees capacity", async () => {
+    const { db, exchange, runner } = setupRiskHarness({
+      maxTotalNotionalUsd: "1000",
+      leader: { positions: { BTC: "6", ETH: "2" } },
+      account: { positions: { BTC: "9" } },
+    });
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "completed", submitted: 2 });
+    expect(exchange.placeCalls.map((call) => call.request)).toMatchObject([
+      { coin: "BTC", side: "sell", qty: "3", reduceOnly: true },
+      { coin: "ETH", side: "buy", qty: "2", reduceOnly: false },
+    ]);
+    expect(exchange.account(WALLET).positions.get("BTC")).toBe("6");
+    expect(exchange.account(WALLET).positions.get("ETH")).toBe("2");
+    expect(
+      db.raw
+        .prepare("SELECT reason FROM execution_logs WHERE result = 'skipped'")
+        .all(),
+    ).toEqual([]);
+  });
+
+  it("never blocks risk-reducing orders when already above the cap", async () => {
+    const { exchange, runner } = setupRiskHarness({
+      maxTotalNotionalUsd: "1000",
+      leader: { positions: { BTC: "6" } },
+      account: { positions: { BTC: "12" } },
+    });
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "completed", submitted: 1 });
+    expect(exchange.placeCalls[0]?.request).toMatchObject({
+      coin: "BTC",
+      side: "sell",
+      qty: "6",
+      reduceOnly: true,
+    });
+  });
+
+  it("conservatively blocks increases when an existing position cannot be valued", async () => {
+    const { db, exchange, runner } = setupRiskHarness({
+      maxTotalNotionalUsd: "1000",
+      leader: { positions: { ETH: "1" } },
+      account: { positions: { UNKNOWN: "2" } },
+    });
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "completed", submitted: 0 });
+    expect(exchange.placeCalls).toHaveLength(0);
+    expect(
+      db.raw
+        .prepare("SELECT reason FROM execution_logs WHERE coin = 'ETH'")
+        .all(),
+    ).toContainEqual({ reason: "max_total_notional_unknown" });
+  });
+});

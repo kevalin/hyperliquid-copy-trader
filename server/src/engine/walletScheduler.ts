@@ -228,7 +228,6 @@ export class WalletScheduler {
       return;
     }
     if (leg === null) {
-      this.deps.onSkipped?.(original, "replan_skipped");
       return;
     }
     if (this.closed) {
