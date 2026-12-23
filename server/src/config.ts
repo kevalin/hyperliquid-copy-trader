@@ -8,6 +8,14 @@ export interface AppConfig {
   readonly port: number;
   readonly encryptionKey: string | undefined;
   readonly accessPassword: string | undefined;
+  readonly telegramBotToken: string | undefined;
+  readonly telegramChatId: string | undefined;
+  readonly alertWebhookUrl: string | undefined;
+  readonly alertTimeoutMs: number;
+  readonly alertThrottleMs: number;
+  readonly backupDir: string | undefined;
+  readonly backupRetentionDays: number;
+  readonly backupIntervalMs: number;
 }
 
 export class ConfigError extends Error {
@@ -48,6 +56,29 @@ const envSchema = z.object({
       .optional(),
   ),
   ACCESS_PASSWORD: z.preprocess(blankToUndefined, z.string().optional()),
+  TELEGRAM_BOT_TOKEN: z.preprocess(blankToUndefined, z.string().optional()),
+  TELEGRAM_CHAT_ID: z.preprocess(blankToUndefined, z.string().optional()),
+  ALERT_WEBHOOK_URL: z.preprocess(
+    blankToUndefined,
+    z.string().url("must be a valid URL").optional(),
+  ),
+  ALERT_TIMEOUT_MS: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(100).max(30_000).default(3_000),
+  ),
+  ALERT_THROTTLE_MS: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(0).max(3_600_000).default(60_000),
+  ),
+  BACKUP_DIR: z.preprocess(blankToUndefined, z.string().optional()),
+  BACKUP_RETENTION_DAYS: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(1).max(365).default(7),
+  ),
+  BACKUP_INTERVAL_MS: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(1_000).max(86_400_000).default(3_600_000),
+  ),
 });
 
 const fieldErrorMessages: Record<string, string> = {
@@ -56,6 +87,14 @@ const fieldErrorMessages: Record<string, string> = {
   PORT: "must be an integer between 1 and 65535",
   ENCRYPTION_KEY: "must be 64 hexadecimal characters",
   ACCESS_PASSWORD: "must be a string",
+  TELEGRAM_BOT_TOKEN: "must be a string",
+  TELEGRAM_CHAT_ID: "must be a string",
+  ALERT_WEBHOOK_URL: "must be a valid URL",
+  ALERT_TIMEOUT_MS: "must be an integer between 100 and 30000",
+  ALERT_THROTTLE_MS: "must be an integer between 0 and 3600000",
+  BACKUP_DIR: "must be a string",
+  BACKUP_RETENTION_DAYS: "must be an integer between 1 and 365",
+  BACKUP_INTERVAL_MS: "must be an integer between 1000 and 86400000",
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -80,5 +119,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     port: parsed.data.PORT,
     encryptionKey: parsed.data.ENCRYPTION_KEY,
     accessPassword: parsed.data.ACCESS_PASSWORD,
+    telegramBotToken: parsed.data.TELEGRAM_BOT_TOKEN,
+    telegramChatId: parsed.data.TELEGRAM_CHAT_ID,
+    alertWebhookUrl: parsed.data.ALERT_WEBHOOK_URL,
+    alertTimeoutMs: parsed.data.ALERT_TIMEOUT_MS,
+    alertThrottleMs: parsed.data.ALERT_THROTTLE_MS,
+    backupDir: parsed.data.BACKUP_DIR,
+    backupRetentionDays: parsed.data.BACKUP_RETENTION_DAYS,
+    backupIntervalMs: parsed.data.BACKUP_INTERVAL_MS,
   };
 }
