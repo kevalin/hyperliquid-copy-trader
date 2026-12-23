@@ -157,7 +157,7 @@ export class TaskLifecycleService {
   }
 
   async start(taskId: number): Promise<TaskStateSnapshot> {
-    return this.withTaskLock(taskId, async () => {
+    return this.runExclusive(taskId, async () => {
       const task = this.requireTask(taskId);
       if (task.status !== "stopped") {
         throw new TaskLifecycleError(
@@ -215,7 +215,7 @@ export class TaskLifecycleService {
   }
 
   async pause(taskId: number): Promise<TaskStateSnapshot> {
-    return this.withTaskLock(taskId, async () => {
+    return this.runExclusive(taskId, async () => {
       const task = this.requireTask(taskId);
       if (task.status !== "running") {
         throw new TaskLifecycleError(
@@ -238,7 +238,7 @@ export class TaskLifecycleService {
   }
 
   async resume(taskId: number): Promise<TaskStateSnapshot> {
-    return this.withTaskLock(taskId, async () => {
+    return this.runExclusive(taskId, async () => {
       const task = this.requireTask(taskId);
       if (task.status !== "paused") {
         throw new TaskLifecycleError(
@@ -265,7 +265,7 @@ export class TaskLifecycleService {
     taskId: number,
     options: { readonly closePositions?: boolean } = {},
   ): Promise<TaskStateSnapshot> {
-    return this.withTaskLock(taskId, async () => {
+    return this.runExclusive(taskId, async () => {
       const task = this.requireTask(taskId);
       if (task.status !== "running" && task.status !== "paused") {
         throw new TaskLifecycleError(
@@ -302,7 +302,7 @@ export class TaskLifecycleService {
   }
 
   async continueClosing(taskId: number): Promise<TaskStateSnapshot> {
-    return this.withTaskLock(taskId, async () => {
+    return this.runExclusive(taskId, async () => {
       const task = this.requireTask(taskId);
       if (task.status !== "closing") {
         throw new TaskLifecycleError(
@@ -721,7 +721,7 @@ export class TaskLifecycleService {
     return row;
   }
 
-  private async withTaskLock<T>(
+  async runExclusive<T>(
     taskId: number,
     fn: () => Promise<T>,
   ): Promise<T> {

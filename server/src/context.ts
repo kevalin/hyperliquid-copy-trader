@@ -9,6 +9,7 @@ import {
   WalletService,
   type WalletServiceDeps,
 } from "./services/walletService.js";
+import { TaskService } from "./services/taskService.js";
 
 export interface AppContextOptions {
   readonly db: AppDatabase;
@@ -30,6 +31,7 @@ export interface AppContext {
   readonly masterKey: Buffer;
   readonly wallets: WalletService;
   readonly lifecycle: TaskLifecycleService;
+  readonly tasks: TaskService;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -53,6 +55,13 @@ export function createAppContext(options: AppContextOptions): AppContext {
     retryDelayMs: options.retryDelayMs,
     backoff: options.backoff,
   });
+  const tasks = new TaskService({
+    db: options.db,
+    exchange: options.exchange,
+    wallets,
+    lifecycle,
+    now: options.now,
+  });
   return {
     db: options.db,
     exchange: options.exchange,
@@ -60,5 +69,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     masterKey: options.masterKey,
     wallets,
     lifecycle,
+    tasks,
   };
 }
