@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
 
+import type { AlertNotifier, AlertEvent } from "../alerts/alertNotifier.js";
 import {
   computeLimitPrice,
   formatQty,
@@ -68,6 +69,7 @@ export interface TaskLifecycleDeps {
   readonly retryDelayMs?: number | undefined;
   readonly backoff?: OrderBackoff | undefined;
   readonly priceReference?: PriceReferenceStore | undefined;
+  readonly alerts?: AlertNotifier | undefined;
 }
 
 interface TaskRow {
@@ -114,6 +116,7 @@ export class TaskLifecycleService {
   private readonly retryDelayMs: number;
   private readonly backoff: OrderBackoff | undefined;
   private readonly priceReferenceStore: PriceReferenceStore;
+  private readonly alerts: AlertNotifier | undefined;
   private readonly logs: ExecutionLogWriter;
   private readonly runners = new Map<number, TaskRunner>();
   private readonly tails = new Map<number, Promise<void>>();
@@ -138,6 +141,7 @@ export class TaskLifecycleService {
     this.retryDelayMs = deps.retryDelayMs ?? 500;
     this.backoff = deps.backoff;
     this.priceReferenceStore = deps.priceReference ?? new PriceReferenceStore();
+    this.alerts = deps.alerts;
     this.logs = new ExecutionLogWriter(this.db, this.now);
   }
 
@@ -160,6 +164,7 @@ export class TaskLifecycleService {
         settlePollMs: this.settlePollMs,
         settleTimeoutMs: this.settleTimeoutMs,
         priceReference: this.priceReferenceStore,
+        alerts: this.alerts,
         onBreakerTriggered: (taskId, _reason) => {
           void Promise.resolve()
             .then(() => this.stop(taskId, { closePositions: true }))
@@ -762,6 +767,27 @@ export class TaskLifecycleService {
          WHERE id = ? AND status = 'closing'`,
       )
       .run(error, this.now(), taskId);
+    this.emitAlert({
+      key: `close_error:${taskId}`,
+      severity: "error",
+      title: "停止平仓失败",
+      message: `任务 #${taskId} 停止平仓未完成：${error}`,
+      details: { taskId, status: "closing", closeError: error },
+    });
+  }
+
+  private emitAlert(event: AlertEvent): void {
+    if (!this.alerts) {
+      return;
+    }
+    try {
+      const result = this.alerts.notify(event);
+      if (result && typeof result.then === "function") {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // Alert delivery must never affect close flows.
+    }
   }
 
   private requireTask(taskId: number): TaskRow {

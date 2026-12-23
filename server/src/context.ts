@@ -48,6 +48,7 @@ export interface AppContext {
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
+  const alerts = options.alerts ?? new AlertNotifier();
   let lifecycle!: TaskLifecycleService;
   const wallets = new WalletService({
     db: options.db,
@@ -67,6 +68,7 @@ export function createAppContext(options: AppContextOptions): AppContext {
     settleTimeoutMs: options.settleTimeoutMs,
     retryDelayMs: options.retryDelayMs,
     backoff: options.backoff,
+    alerts,
   });
   const tasks = new TaskService({
     db: options.db,
@@ -98,7 +100,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     db: options.db,
     now: options.now,
   });
-  const alerts = options.alerts ?? new AlertNotifier();
   return {
     db: options.db,
     exchange: options.exchange,

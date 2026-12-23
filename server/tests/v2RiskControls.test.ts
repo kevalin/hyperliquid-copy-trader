@@ -8,6 +8,10 @@ import {
   type TaskRunnerDeps,
 } from "../src/engine/taskRunner.js";
 import { TaskLifecycleService } from "../src/engine/taskLifecycle.js";
+import {
+  AlertNotifier,
+  type AlertEvent,
+} from "../src/alerts/alertNotifier.js";
 import { PriceReferenceStore } from "../src/engine/priceReferenceStore.js";
 import type {
   AccountState,
@@ -218,6 +222,9 @@ export interface HarnessOptions {
   };
   readonly markets?: Record<string, { markPx?: string; midPx?: string }>;
   readonly priceReference?: PriceReferenceStore;
+  readonly alerts?: AlertNotifier;
+  readonly now?: () => number;
+  readonly deviationAlertMs?: number;
   readonly onBreakerTriggered?: TaskRunnerDeps["onBreakerTriggered"];
 }
 
@@ -293,11 +300,13 @@ export function setupRiskHarness(options: HarnessOptions = {}) {
       isSubaccount: false,
       vaultAddress: null,
     }),
-    now: () => T0,
+    now: options.now ?? (() => T0),
     sleep: async () => undefined,
     settlePollMs: 1,
     settleTimeoutMs: 30,
     priceReference: options.priceReference,
+    alerts: options.alerts,
+    deviationAlertMs: options.deviationAlertMs,
     onBreakerTriggered: options.onBreakerTriggered,
   });
   return { db, exchange, market, runner };
@@ -310,6 +319,7 @@ export function setupLifecycleHarness(options: {
   readonly accountPositions?: Record<string, string>;
   readonly followed?: string[];
   readonly placeRejected?: boolean;
+  readonly alerts?: AlertNotifier;
 } = {}) {
   const db = new AppDatabase(":memory:");
   databases.push(db);
@@ -383,6 +393,7 @@ export function setupLifecycleHarness(options: {
     settlePollMs: 1,
     settleTimeoutMs: 30,
     retryDelayMs: 0,
+    alerts: options.alerts,
   });
   return { db, exchange, market, lifecycle };
 }
@@ -849,5 +860,191 @@ describe("V2 drawdown circuit breaker", () => {
       .run();
     await lifecycle.start(1);
     expect(peak()).toBe("9000");
+  });
+});
+
+function captureAlerts(): {
+  alerts: AlertNotifier;
+  events: AlertEvent[];
+} {
+  const events: AlertEvent[] = [];
+  const alerts = {
+    async notify(event: AlertEvent) {
+      events.push(event);
+    },
+  } as unknown as AlertNotifier;
+  return { alerts, events };
+}
+
+describe("V2 key event alerts", () => {
+  it("emits order_rejected only for auth/api failures", async () => {
+    const { alerts, events } = captureAlerts();
+    const { exchange, runner } = setupRiskHarness({
+      leader: { positions: { ETH: "1" } },
+      alerts,
+    });
+    exchange.placeBehavior = () => ({
+      status: "rejected",
+      orderId: null,
+      filledQty: "",
+      avgPx: null,
+      error: "Insufficient margin",
+      failureKind: "api",
+    });
+    await runner.runReconcile({ triggerSource: "timer" });
+    const rejected = events.filter((event) =>
+      event.key.startsWith("order_rejected:"),
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toMatchObject({
+      key: "order_rejected:1:ETH:api",
+      severity: "error",
+      details: {
+        taskId: 1,
+        coin: "ETH",
+        side: "buy",
+        failureKind: "api",
+        reason: "Insufficient margin",
+      },
+    });
+
+    events.length = 0;
+    exchange.placeBehavior = () => ({
+      status: "rejected",
+      orderId: null,
+      filledQty: "",
+      avgPx: null,
+      error: "transport down",
+      failureKind: "transport",
+    });
+    await runner.runReconcile({
+      triggerSource: "timer",
+      bypassBackoff: true,
+    });
+    expect(
+      events.filter((event) => event.key.startsWith("order_rejected:")),
+    ).toHaveLength(0);
+  });
+
+  it("emits an alert for the drawdown breaker with numeric details", async () => {
+    const { alerts, events } = captureAlerts();
+    const { db, runner } = setupRiskHarness({
+      maxDrawdownPct: "0.15",
+      account: { equity: "8400" },
+      alerts,
+    });
+    db.raw
+      .prepare("UPDATE copy_tasks SET peak_equity_usd = '10000' WHERE id = 1")
+      .run();
+    await runner.runReconcile({ triggerSource: "timer" });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        key: "max_drawdown_breaker:1",
+        severity: "error",
+        details: expect.objectContaining({
+          taskId: 1,
+          reason: "max_drawdown_breaker",
+          peakEquityUsd: "10000",
+          currentEquityUsd: "8400",
+          drawdownPct: "0.16",
+        }),
+      }),
+    );
+  });
+
+  it("alerts once when deviation persists past 90s and resets after repair", async () => {
+    const clock = { t: T0 };
+    const { alerts, events } = captureAlerts();
+    const { exchange, runner } = setupRiskHarness({
+      leader: { positions: { ETH: "1" } },
+      alerts,
+      now: () => clock.t,
+      deviationAlertMs: 90_000,
+    });
+    exchange.placeBehavior = () => ({
+      status: "rejected",
+      orderId: null,
+      filledQty: "",
+      avgPx: null,
+      error: "temporary rejection",
+      failureKind: "transport",
+    });
+    const deviationAlerts = () =>
+      events.filter((event) => event.key === "deviation_persistent:1:ETH");
+
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    clock.t = T0 + 89_000;
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    expect(deviationAlerts()).toHaveLength(0);
+
+    clock.t = T0 + 90_000;
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    expect(deviationAlerts()).toHaveLength(1);
+    expect(deviationAlerts()[0]).toMatchObject({
+      severity: "warn",
+      details: {
+        taskId: 1,
+        coin: "ETH",
+        posBefore: "0",
+        targetPos: "1",
+        elapsedMs: 90_000,
+      },
+    });
+
+    clock.t += 120_000;
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    expect(deviationAlerts()).toHaveLength(1);
+
+    // Repair the deviation, then ensure a new deviation can alert again.
+    exchange.placeBehavior = undefined;
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    expect(exchange.account(WALLET).positions.get("ETH")).toBe("1");
+
+    exchange.leaderSnapshot = {
+      ...exchange.leaderSnapshot,
+      positions: { ETH: "2" },
+    };
+    exchange.placeBehavior = () => ({
+      status: "rejected",
+      orderId: null,
+      filledQty: "",
+      avgPx: null,
+      error: "temporary rejection",
+      failureKind: "transport",
+    });
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    clock.t += 90_000;
+    await runner.runReconcile({ triggerSource: "timer", bypassBackoff: true });
+    expect(deviationAlerts()).toHaveLength(2);
+  });
+
+  it("emits close_error alert when stop-and-close fails", async () => {
+    const { alerts, events } = captureAlerts();
+    const { db, lifecycle } = setupLifecycleHarness({
+      accountPositions: { BTC: "1" },
+      followed: ["BTC"],
+      placeRejected: true,
+      alerts,
+    });
+    const snapshot = await lifecycle.stop(1, { closePositions: true });
+    expect(snapshot.status).toBe("closing");
+    expect(snapshot.closeError).toMatch(/Insufficient margin/);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        key: "close_error:1",
+        severity: "error",
+        details: expect.objectContaining({
+          taskId: 1,
+          status: "closing",
+          closeError: expect.stringContaining("Insufficient margin"),
+        }),
+      }),
+    );
+    expect(
+      db.raw
+        .prepare("SELECT close_error FROM copy_tasks WHERE id = 1")
+        .get(),
+    ).toMatchObject({ close_error: expect.stringContaining("Insufficient margin") });
   });
 });

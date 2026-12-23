@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
 
+import type { AlertNotifier, AlertEvent } from "../alerts/alertNotifier.js";
 import {
   computeEffectiveRatio,
   planRebalance,
@@ -56,6 +57,8 @@ export interface TaskRunnerDeps {
   readonly settleTimeoutMs?: number | undefined;
   readonly backoff?: OrderBackoff | undefined;
   readonly priceReference?: PriceReferenceStore | undefined;
+  readonly alerts?: AlertNotifier | undefined;
+  readonly deviationAlertMs?: number | undefined;
   readonly onBreakerTriggered?:
     | ((
         taskId: number,
@@ -186,6 +189,12 @@ export class TaskRunner {
   private readonly settleTimeoutMs: number;
   private readonly logs: ExecutionLogWriter;
   private readonly priceReference: PriceReferenceStore | undefined;
+  private readonly alerts: AlertNotifier | undefined;
+  private readonly deviationAlertMs: number;
+  private readonly deviationStates = new Map<
+    string,
+    { since: number; alerted: boolean }
+  >();
   private readonly onBreakerTriggered: TaskRunnerDeps["onBreakerTriggered"];
   private readonly scheduler: WalletScheduler;
   private activeRound: RoundContext | null = null;
@@ -208,6 +217,8 @@ export class TaskRunner {
     this.settleTimeoutMs = deps.settleTimeoutMs ?? 5_000;
     this.logs = new ExecutionLogWriter(this.db, this.now);
     this.priceReference = deps.priceReference;
+    this.alerts = deps.alerts;
+    this.deviationAlertMs = deps.deviationAlertMs ?? 90_000;
     this.onBreakerTriggered = deps.onBreakerTriggered;
     this.coinSets = new CoinSetManager({ db: this.db, now: this.now });
     this.intents = new OrderIntentManager({
@@ -368,6 +379,11 @@ export class TaskRunner {
       for (const coin of sets.followed) {
         legs.push(...(await this.buildLegs(round, coin)));
       }
+      for (const coin of [...this.deviationStates.keys()]) {
+        if (!sets.followed.includes(coin)) {
+          this.deviationStates.delete(coin);
+        }
+      }
       if (legs.length > 0) {
         this.scheduler.enqueue(legs);
       }
@@ -422,6 +438,7 @@ export class TaskRunner {
       maxNotionalUsd: round.task.max_notional_usd,
       maxSlippage: round.task.max_slippage,
     });
+    this.trackDeviation(round, coin, plan);
     if (plan.status === "noop") {
       return [];
     }
@@ -484,6 +501,70 @@ export class TaskRunner {
       });
     }
     return legs;
+  }
+
+  private emitAlert(event: AlertEvent): void {
+    if (!this.alerts) {
+      return;
+    }
+    try {
+      const result = this.alerts.notify(event);
+      if (result && typeof result.then === "function") {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // Alert delivery must never affect the reconcile path.
+    }
+  }
+
+  private trackDeviation(
+    round: RoundContext,
+    coin: string,
+    plan: RebalancePlan,
+  ): void {
+    if (!this.coinAllowed(round.task, coin)) {
+      this.deviationStates.delete(coin);
+      return;
+    }
+    let differs = false;
+    try {
+      differs = !new Decimal(plan.targetPos).eq(new Decimal(plan.posBefore));
+    } catch {
+      differs = false;
+    }
+    if (!differs) {
+      this.deviationStates.delete(coin);
+      return;
+    }
+    const now = this.now();
+    let state = this.deviationStates.get(coin);
+    if (!state) {
+      state = { since: now, alerted: false };
+      this.deviationStates.set(coin, state);
+      return;
+    }
+    if (state.alerted) {
+      return;
+    }
+    const elapsed = now - state.since;
+    if (elapsed < this.deviationAlertMs) {
+      return;
+    }
+    state.alerted = true;
+    this.emitAlert({
+      key: `deviation_persistent:${round.task.id}:${coin}`,
+      severity: "warn",
+      title: "持仓偏差持续未修复",
+      message: `任务 #${round.task.id} 币种 ${coin} 持仓偏差已持续 ${Math.floor(elapsed / 1000)} 秒（当前 ${plan.posBefore}，目标 ${plan.targetPos}）`,
+      details: {
+        taskId: round.task.id,
+        coin,
+        posBefore: plan.posBefore,
+        targetPos: plan.targetPos,
+        since: state.since,
+        elapsedMs: elapsed,
+      },
+    });
   }
 
   private toSchedulerLeg(
@@ -747,6 +828,27 @@ export class TaskRunner {
         result: "failed",
         reason: finalIntent.lastError ?? "rejected",
       });
+      if (
+        finalIntent.failureKind === "auth" ||
+        finalIntent.failureKind === "api"
+      ) {
+        this.emitAlert({
+          key: `order_rejected:${task.id}:${leg.coin}:${finalIntent.failureKind}`,
+          severity: "error",
+          title: "订单被交易所拒绝",
+          message: `任务 #${task.id} ${leg.coin} ${leg.side} ${leg.qty} 被拒绝（${finalIntent.failureKind}）：${finalIntent.lastError ?? "未知原因"}`,
+          details: {
+            taskId: task.id,
+            walletId: task.wallet_id,
+            coin: leg.coin,
+            side: leg.side,
+            qty: leg.qty,
+            kind: leg.kind,
+            failureKind: finalIntent.failureKind,
+            reason: finalIntent.lastError ?? null,
+          },
+        });
+      }
       if (!reduction) {
         const failureKind: OrderFailureKind | null = finalIntent.failureKind;
         this.backoff.recordFailure(key, {
@@ -1153,6 +1255,21 @@ export class TaskRunner {
       reason: "max_drawdown_breaker",
       latencyMs: computeLatencyMs(triggeredAt ?? this.now(), this.now()),
       createdAt: this.now(),
+    });
+    this.emitAlert({
+      key: `max_drawdown_breaker:${task.id}`,
+      severity: "error",
+      title: "最大回撤熔断触发",
+      message: `任务 #${task.id} 回撤 ${drawdown.times(100).toFixed(2)}% 达到阈值 ${threshold.times(100).toFixed(2)}%，已触发停止并平仓`,
+      details: {
+        taskId: task.id,
+        walletId: task.wallet_id,
+        reason: "max_drawdown_breaker",
+        threshold: task.max_drawdown_pct,
+        peakEquityUsd: details.peakEquityUsd,
+        currentEquityUsd: details.currentEquityUsd,
+        drawdownPct: details.drawdownPct,
+      },
     });
     try {
       const result = this.onBreakerTriggered?.(
