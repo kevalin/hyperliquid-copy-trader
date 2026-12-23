@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS order_intents (
   status TEXT NOT NULL CHECK (status IN ('prepared', 'submitting', 'acked', 'uncertain', 'settled', 'rejected')),
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
+  failure_kind TEXT,
   last_probe_at INTEGER,
   order_id INTEGER,
   filled_qty TEXT,

@@ -4,6 +4,7 @@ import {
   InfoClient,
   type HttpTransportOptions,
 } from "@nktkas/hyperliquid";
+import { Decimal } from "decimal.js";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { parsePrivateKey } from "../crypto.js";
@@ -16,6 +17,7 @@ import type {
   FillData,
   MarketMeta,
   OpenOrderData,
+  OrderFailureKind,
   OrderRequest,
   OrderResult,
   OrderStatusQuery,
@@ -146,6 +148,78 @@ function mapCloid(value: unknown): Cloid | null {
   return typeof value === "string" && /^0x[0-9a-fA-F]{32}$/.test(value)
     ? (value as Cloid)
     : null;
+}
+
+function rawErrorMessage(error: unknown): string {
+  if (error && typeof error === "object") {
+    const recordError = error as Record<string, unknown>;
+    const response = recordError.response;
+    if (response && typeof response === "object") {
+      const responseRecord = response as Record<string, unknown>;
+      if (typeof responseRecord.response === "string") {
+        return responseRecord.response;
+      }
+    }
+    if (typeof recordError.message === "string" && recordError.message) {
+      return recordError.message;
+    }
+  }
+  return String(error);
+}
+
+const AUTH_ERROR_RE =
+  /invalid signature|unauthorized|not authorized|does not exist|must deposit before performing actions|api wallet.*(?:expired|revoked|invalid)|user .* does not exist/i;
+const DUPLICATE_CLOID_RE = /cloid|already (?:been )?placed|duplicate/i;
+const RATE_LIMIT_RE = /rate limit|too many requests|429/i;
+const TRANSPORT_ERROR_RE =
+  /request timed out|request aborted|timed out|fetch failed|network|econn|etimedout|socket|terminated/i;
+
+function classifyOrderError(error: unknown): OrderFailureKind {
+  const message = rawErrorMessage(error);
+  if (AUTH_ERROR_RE.test(message)) {
+    return "auth";
+  }
+  if (DUPLICATE_CLOID_RE.test(message)) {
+    return "duplicate_cloid";
+  }
+  if (RATE_LIMIT_RE.test(message)) {
+    return "rate_limit";
+  }
+  const name = error instanceof Error ? error.name : "";
+  if (name === "ApiRequestError") {
+    return "api";
+  }
+  if (
+    name === "HttpRequestError" ||
+    name === "TransportError" ||
+    name === "WebSocketRequestError" ||
+    TRANSPORT_ERROR_RE.test(message)
+  ) {
+    return "transport";
+  }
+  return "unexpected";
+}
+
+function deriveFilledQty(
+  order: Record<string, unknown>,
+  orderStatus: string,
+): string | null {
+  const origSz = optionalStr(order.origSz);
+  const remainingSz = optionalStr(order.sz);
+  if (origSz !== null && remainingSz !== null) {
+    try {
+      const filled = new Decimal(origSz).minus(remainingSz);
+      if (filled.gte(0)) {
+        return filled.toString();
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (orderStatus === "filled" && origSz !== null) {
+    return origSz;
+  }
+  return null;
 }
 
 function mapPositions(raw: unknown): PositionData[] {
@@ -405,7 +479,7 @@ export class HLAdapter implements ExchangePort {
     if (!meta) {
       throw new ExchangeAdapterError(`Unknown market ${coin}`);
     }
-    const assetId = [...metas.keys()].indexOf(coin);
+    const assetId = meta.assetIndex ?? [...metas.keys()].indexOf(coin);
     const client = this.exchangeFactory(signer);
     await client.updateLeverage({ asset: assetId, isCross, leverage });
   }
@@ -415,13 +489,15 @@ export class HLAdapter implements ExchangePort {
     request: OrderRequest,
   ): Promise<OrderResult> {
     const metas = await this.getMarketMetaMap();
-    if (!metas.has(request.coin)) {
+    const meta = metas.get(request.coin);
+    if (!meta) {
       throw new ExchangeAdapterError(`Unknown market ${request.coin}`);
     }
-    const assetId = [...metas.keys()].indexOf(request.coin);
-    const client = this.exchangeFactory(signer);
-    const response = record(
-      await client.order({
+    const assetId = meta.assetIndex ?? [...metas.keys()].indexOf(request.coin);
+    let rawResponse: unknown;
+    try {
+      const client = this.exchangeFactory(signer);
+      rawResponse = await client.order({
         orders: [
           {
             a: assetId,
@@ -434,8 +510,30 @@ export class HLAdapter implements ExchangePort {
           },
         ],
         grouping: "na",
-      }),
-    );
+      });
+    } catch (error) {
+      const failureKind = classifyOrderError(error);
+      const message = rawErrorMessage(error);
+      if (failureKind === "auth" || failureKind === "api") {
+        return {
+          status: "rejected",
+          orderId: null,
+          filledQty: "0",
+          avgPx: null,
+          error: message,
+          failureKind,
+        };
+      }
+      return {
+        status: "unknown",
+        orderId: null,
+        filledQty: "0",
+        avgPx: null,
+        error: message,
+        failureKind,
+      };
+    }
+    const response = record(rawResponse);
     const responseBody = record(response?.response);
     const data = record(responseBody?.data);
     const statuses = array(data?.statuses);
@@ -448,29 +546,48 @@ export class HLAdapter implements ExchangePort {
         filledQty: "0",
         avgPx: null,
         error: `Unexpected order status: ${first}`,
+        failureKind: "unexpected",
+      };
+    }
+    if (first === undefined) {
+      return {
+        status: "unknown",
+        orderId: null,
+        filledQty: "0",
+        avgPx: null,
+        error: "Empty order response",
+        failureKind: "unexpected",
       };
     }
     const statusRecord = record(first);
     if (statusRecord?.error !== undefined) {
       const message = str(statusRecord.error, "Order rejected");
-      const isDuplicateCloid = /cloid|already placed|duplicate/i.test(message);
+      const isDuplicateCloid = DUPLICATE_CLOID_RE.test(message);
       return {
         status: isDuplicateCloid ? "unknown" : "rejected",
         orderId: null,
         filledQty: "0",
         avgPx: null,
         error: message,
+        failureKind: isDuplicateCloid ? "duplicate_cloid" : "api",
       };
     }
     const filled = record(statusRecord?.filled);
     if (filled) {
-      const filledQty = str(filled.totalSz);
+      const filledQty = str(filled.totalSz, "0");
+      let full = false;
+      try {
+        full = new Decimal(filledQty).eq(new Decimal(request.qty));
+      } catch {
+        full = filledQty === request.qty;
+      }
       return {
-        status: filledQty === request.qty ? "filled" : "partial",
+        status: full ? "filled" : "partial",
         orderId: filled.oid === undefined ? null : num(filled.oid),
         filledQty,
         avgPx: optionalStr(filled.avgPx),
         error: null,
+        failureKind: null,
       };
     }
     const resting = record(statusRecord?.resting);
@@ -481,6 +598,7 @@ export class HLAdapter implements ExchangePort {
         filledQty: "0",
         avgPx: null,
         error: "Unexpected resting IOC order",
+        failureKind: "unexpected",
       };
     }
     return {
@@ -489,6 +607,7 @@ export class HLAdapter implements ExchangePort {
       filledQty: "0",
       avgPx: null,
       error: "Unrecognized order response",
+      failureKind: "unexpected",
     };
   }
 
@@ -498,15 +617,6 @@ export class HLAdapter implements ExchangePort {
   ): Promise<OrderStatusQuery> {
     const user = normalizeAddress(userAddress);
     const raw = record(await this.info.orderStatus({ user, oid: cloid }));
-    if (raw?.status === "unknownOid") {
-      return {
-        status: "unknown",
-        orderStatus: null,
-        orderId: null,
-        filledQty: null,
-        avgPx: null,
-      };
-    }
     if (raw?.status !== "order") {
       return {
         status: "unknown",
@@ -518,11 +628,12 @@ export class HLAdapter implements ExchangePort {
     }
     const wrapper = record(raw.order) ?? {};
     const order = record(wrapper.order) ?? {};
+    const orderStatus = str(wrapper.status, "unknown");
     return {
       status: "found",
-      orderStatus: str(wrapper.status, "unknown"),
+      orderStatus,
       orderId: order.oid === undefined ? null : num(order.oid),
-      filledQty: null,
+      filledQty: deriveFilledQty(order, orderStatus),
       avgPx: null,
     };
   }

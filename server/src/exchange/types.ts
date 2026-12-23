@@ -95,12 +95,21 @@ export interface OrderRequest {
   readonly cloid: Cloid;
 }
 
+export type OrderFailureKind =
+  | "auth"
+  | "duplicate_cloid"
+  | "rate_limit"
+  | "transport"
+  | "api"
+  | "unexpected";
+
 export interface OrderResult {
   readonly status: "filled" | "partial" | "rejected" | "unknown";
   readonly orderId: number | null;
   readonly filledQty: string;
   readonly avgPx: string | null;
   readonly error: string | null;
+  readonly failureKind?: OrderFailureKind | null;
 }
 
 export interface OrderStatusQuery {

@@ -7,6 +7,7 @@ import type {
   AccountState,
   Cloid,
   ExchangePort,
+  OrderFailureKind,
   OrderRequest,
   OrderResult,
   WalletSigner,
@@ -45,6 +46,7 @@ export interface OrderIntent {
   readonly status: OrderIntentStatus;
   readonly attempts: number;
   readonly lastError: string | null;
+  readonly failureKind: OrderFailureKind | null;
   readonly lastProbeAt: number | null;
   readonly orderId: number | null;
   readonly filledQty: string | null;
@@ -112,6 +114,7 @@ interface IntentRow {
   status: string;
   attempts: number;
   last_error: string | null;
+  failure_kind: string | null;
   last_probe_at: number | null;
   order_id: number | null;
   filled_qty: string | null;
@@ -140,6 +143,7 @@ function mapRow(row: Record<string, unknown>): OrderIntent {
     status: raw.status as OrderIntentStatus,
     attempts: raw.attempts,
     lastError: raw.last_error,
+    failureKind: raw.failure_kind as OrderFailureKind | null,
     lastProbeAt: raw.last_probe_at,
     orderId: raw.order_id,
     filledQty: raw.filled_qty,
@@ -330,6 +334,7 @@ export class OrderIntentManager {
         filledQty: "0",
         avgPx: null,
         error: safeErrorMessage(error),
+        failureKind: "transport",
       };
     }
     return this.applySubmissionResult(intent.id, result);
@@ -345,7 +350,7 @@ export class OrderIntentManager {
         .prepare(
           `UPDATE order_intents
            SET status = 'acked', order_id = ?, filled_qty = ?, avg_fill_px = ?,
-               last_error = NULL
+               last_error = NULL, failure_kind = NULL
            WHERE id = ? AND status = 'submitting'`,
         )
         .run(
@@ -358,18 +363,29 @@ export class OrderIntentManager {
       this.db.raw
         .prepare(
           `UPDATE order_intents
-           SET status = 'rejected', last_error = ?, resolved_at = ?
+           SET status = 'rejected', last_error = ?, failure_kind = ?, resolved_at = ?
            WHERE id = ? AND status = 'submitting'`,
         )
-        .run(result.error, now, intentId);
+        .run(
+          result.error,
+          result.failureKind ?? null,
+          now,
+          intentId,
+        );
     } else {
       this.db.raw
         .prepare(
           `UPDATE order_intents
-           SET status = 'uncertain', last_error = ?, last_probe_at = ?
+           SET status = 'uncertain', last_error = ?, failure_kind = ?,
+               last_probe_at = ?
            WHERE id = ? AND status = 'submitting'`,
         )
-        .run(result.error, now, intentId);
+        .run(
+          result.error,
+          result.failureKind ?? null,
+          now,
+          intentId,
+        );
     }
     return this.getById(intentId) as OrderIntent;
   }
@@ -471,7 +487,7 @@ export class OrderIntentManager {
           .prepare(
             `UPDATE order_intents
              SET status = 'acked', order_id = ?, filled_qty = ?, avg_fill_px = ?,
-                 last_error = NULL, last_probe_at = ?
+                 last_error = NULL, failure_kind = NULL, last_probe_at = ?
              WHERE id = ? AND status = 'uncertain'`,
           )
           .run(
@@ -496,7 +512,7 @@ export class OrderIntentManager {
           .prepare(
             `UPDATE order_intents
              SET status = 'acked', order_id = ?, filled_qty = ?, avg_fill_px = ?,
-                 last_error = NULL, last_probe_at = ?
+                 last_error = NULL, failure_kind = NULL, last_probe_at = ?
              WHERE id = ? AND status = 'uncertain'`,
           )
           .run(
@@ -510,7 +526,8 @@ export class OrderIntentManager {
         this.db.raw
           .prepare(
             `UPDATE order_intents
-             SET status = 'rejected', last_error = ?, last_probe_at = ?, resolved_at = ?
+             SET status = 'rejected', last_error = ?, failure_kind = 'api',
+                 last_probe_at = ?, resolved_at = ?
              WHERE id = ? AND status = 'uncertain'`,
           )
           .run(
