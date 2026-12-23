@@ -13,6 +13,8 @@ const numeric = z.union([
   z.string().trim().min(1),
 ]);
 
+const optionalNumeric = z.union([numeric, z.null()]);
+
 const createTaskSchema = z
   .object({
     walletId: z.number().int().positive(),
@@ -22,6 +24,12 @@ const createTaskSchema = z
     maxNotionalUsd: numeric,
     maxLeverage: numeric,
     maxSlippage: numeric.optional(),
+    sizingMode: z.enum(["fixed_ratio", "equity_ratio"]).optional(),
+    maxTotalNotionalUsd: optionalNumeric.optional(),
+    coinWhitelist: z.array(z.string()).nullable().optional(),
+    coinBlacklist: z.array(z.string()).nullable().optional(),
+    maxPriceDriftPct: optionalNumeric.optional(),
+    maxDrawdownPct: optionalNumeric.optional(),
   })
   .strict();
 
@@ -33,6 +41,12 @@ const updateTaskSchema = z
     maxNotionalUsd: numeric.optional(),
     maxLeverage: numeric.optional(),
     maxSlippage: numeric.optional(),
+    sizingMode: z.enum(["fixed_ratio", "equity_ratio"]).optional(),
+    maxTotalNotionalUsd: optionalNumeric.optional(),
+    coinWhitelist: z.array(z.string()).nullable().optional(),
+    coinBlacklist: z.array(z.string()).nullable().optional(),
+    maxPriceDriftPct: optionalNumeric.optional(),
+    maxDrawdownPct: optionalNumeric.optional(),
   })
   .strict();
 

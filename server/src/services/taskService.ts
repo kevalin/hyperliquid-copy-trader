@@ -7,6 +7,7 @@ import type { TaskLifecycleService } from "../engine/taskLifecycle.js";
 import type { WalletService } from "./walletService.js";
 
 export type TaskMode = "sync" | "new_only";
+export type TaskSizingMode = "fixed_ratio" | "equity_ratio";
 
 export interface TaskView {
   readonly id: number;
@@ -19,6 +20,13 @@ export interface TaskView {
   readonly maxNotionalUsd: string;
   readonly maxLeverage: number;
   readonly maxSlippage: string;
+  readonly sizingMode: TaskSizingMode;
+  readonly maxTotalNotionalUsd: string | null;
+  readonly coinWhitelist: string[] | null;
+  readonly coinBlacklist: string[] | null;
+  readonly maxPriceDriftPct: string | null;
+  readonly maxDrawdownPct: string | null;
+  readonly peakEquityUsd: string | null;
   readonly status: "stopped" | "running" | "paused" | "closing";
   readonly lockBaselineTs: number | null;
   readonly closeError: string | null;
@@ -34,6 +42,12 @@ export interface CreateTaskInput {
   readonly maxNotionalUsd: string | number;
   readonly maxLeverage: string | number;
   readonly maxSlippage?: string | number | undefined;
+  readonly sizingMode?: TaskSizingMode | undefined;
+  readonly maxTotalNotionalUsd?: string | number | null | undefined;
+  readonly coinWhitelist?: string[] | null | undefined;
+  readonly coinBlacklist?: string[] | null | undefined;
+  readonly maxPriceDriftPct?: string | number | null | undefined;
+  readonly maxDrawdownPct?: string | number | null | undefined;
 }
 
 export interface UpdateTaskInput {
@@ -43,6 +57,12 @@ export interface UpdateTaskInput {
   readonly maxNotionalUsd?: string | number | undefined;
   readonly maxLeverage?: string | number | undefined;
   readonly maxSlippage?: string | number | undefined;
+  readonly sizingMode?: TaskSizingMode | undefined;
+  readonly maxTotalNotionalUsd?: string | number | null | undefined;
+  readonly coinWhitelist?: string[] | null | undefined;
+  readonly coinBlacklist?: string[] | null | undefined;
+  readonly maxPriceDriftPct?: string | number | null | undefined;
+  readonly maxDrawdownPct?: string | number | null | undefined;
 }
 
 interface TaskRow {
@@ -56,6 +76,13 @@ interface TaskRow {
   readonly max_notional_usd: string;
   readonly max_leverage: number;
   readonly max_slippage: string;
+  readonly sizing_mode: TaskSizingMode;
+  readonly max_total_notional_usd: string | null;
+  readonly coin_whitelist: string | null;
+  readonly coin_blacklist: string | null;
+  readonly max_price_drift_pct: string | null;
+  readonly max_drawdown_pct: string | null;
+  readonly peak_equity_usd: string | null;
   readonly status: "stopped" | "running" | "paused" | "closing";
   readonly lock_baseline_ts: number | null;
   readonly close_error: string | null;
@@ -149,6 +176,125 @@ function normalizeMode(mode: string): TaskMode {
   return mode;
 }
 
+function normalizeSizingMode(mode: string | undefined): TaskSizingMode {
+  if (mode === undefined || mode === "fixed_ratio") {
+    return "fixed_ratio";
+  }
+  if (mode === "equity_ratio") {
+    return "equity_ratio";
+  }
+  throw new HttpError(
+    400,
+    "VALIDATION_ERROR",
+    "Invalid sizing mode (must be fixed_ratio or equity_ratio)",
+  );
+}
+
+function normalizeOptionalMaxTotal(
+  value: string | number | null | undefined,
+): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const parsed = parseDecimalValue(value, "maxTotalNotionalUsd");
+  if (parsed.lt(10)) {
+    throw new HttpError(
+      400,
+      "VALIDATION_ERROR",
+      "maxTotalNotionalUsd must be at least 10",
+    );
+  }
+  return parsed.toFixed();
+}
+
+function normalizeCoinList(
+  value: string[] | null | undefined,
+  field: string,
+): string[] | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (!Array.isArray(value)) {
+    throw new HttpError(400, "VALIDATION_ERROR", `${field} must be an array`);
+  }
+  if (value.length > 100) {
+    throw new HttpError(400, "VALIDATION_ERROR", `${field} has too many entries`);
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") {
+      throw new HttpError(400, "VALIDATION_ERROR", `${field} must contain strings`);
+    }
+    const normalized = item.trim().toUpperCase();
+    if (!/^[A-Z0-9._-]+$/.test(normalized)) {
+      throw new HttpError(
+        400,
+        "VALIDATION_ERROR",
+        `${field} contains an invalid coin symbol`,
+      );
+    }
+    seen.add(normalized);
+  }
+  return seen.size === 0 ? null : [...seen];
+}
+
+function parseCoinList(raw: string | null): string[] | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return null;
+    }
+    const values = parsed
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim().toUpperCase())
+      .filter((item) => item.length > 0);
+    return values.length > 0 ? [...new Set(values)] : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePriceDrift(
+  value: string | number | null | undefined,
+): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const parsed = parseDecimalValue(value, "maxPriceDriftPct");
+  if (parsed.lt(0) || parsed.gte(1)) {
+    throw new HttpError(
+      400,
+      "VALIDATION_ERROR",
+      "maxPriceDriftPct must be in [0, 1)",
+    );
+  }
+  return parsed.toFixed();
+}
+
+function normalizeMaxDrawdown(
+  value: string | number | null | undefined,
+): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const parsed = parseDecimalValue(value, "maxDrawdownPct");
+  if (!parsed.gt(0) || parsed.gte(1)) {
+    throw new HttpError(
+      400,
+      "VALIDATION_ERROR",
+      "maxDrawdownPct must be in (0, 1)",
+    );
+  }
+  return parsed.toFixed();
+}
+
+function listsEqual(left: string[] | null, right: string[] | null): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 export class TaskService {
   private readonly db: AppDatabase;
   private readonly exchange: ExchangePort;
@@ -192,6 +338,14 @@ export class TaskService {
     const maxNotionalUsd = normalizeMaxNotional(input.maxNotionalUsd);
     const maxLeverage = normalizeLeverage(input.maxLeverage);
     const maxSlippage = normalizeSlippage(input.maxSlippage ?? "0.01");
+    const sizingMode = normalizeSizingMode(input.sizingMode);
+    const maxTotalNotionalUsd = normalizeOptionalMaxTotal(
+      input.maxTotalNotionalUsd,
+    );
+    const coinWhitelist = normalizeCoinList(input.coinWhitelist, "coinWhitelist");
+    const coinBlacklist = normalizeCoinList(input.coinBlacklist, "coinBlacklist");
+    const maxPriceDriftPct = normalizePriceDrift(input.maxPriceDriftPct);
+    const maxDrawdownPct = normalizeMaxDrawdown(input.maxDrawdownPct);
     this.assertLeaderNotFollowerWallet(leader);
 
     const existing = this.db.raw
@@ -210,8 +364,10 @@ export class TaskService {
         .prepare(
           `INSERT INTO copy_tasks
            (wallet_id, leader_address, mode, ratio, max_notional_usd,
-            max_leverage, max_slippage, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?)`,
+            max_leverage, max_slippage, sizing_mode, max_total_notional_usd,
+            coin_whitelist, coin_blacklist, max_price_drift_pct, max_drawdown_pct,
+            status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?)`,
         )
         .run(
           wallet.id,
@@ -221,6 +377,12 @@ export class TaskService {
           maxNotionalUsd,
           maxLeverage,
           maxSlippage,
+          sizingMode,
+          maxTotalNotionalUsd,
+          coinWhitelist ? JSON.stringify(coinWhitelist) : null,
+          coinBlacklist ? JSON.stringify(coinBlacklist) : null,
+          maxPriceDriftPct,
+          maxDrawdownPct,
           timestamp,
           timestamp,
         );
@@ -252,7 +414,13 @@ export class TaskService {
         input.ratio !== undefined ||
         input.maxNotionalUsd !== undefined ||
         input.maxLeverage !== undefined ||
-        input.maxSlippage !== undefined;
+        input.maxSlippage !== undefined ||
+        input.sizingMode !== undefined ||
+        input.maxTotalNotionalUsd !== undefined ||
+        input.coinWhitelist !== undefined ||
+        input.coinBlacklist !== undefined ||
+        input.maxPriceDriftPct !== undefined ||
+        input.maxDrawdownPct !== undefined;
       if (!hasAny) {
         throw new HttpError(
           400,
@@ -281,6 +449,30 @@ export class TaskService {
         input.maxSlippage !== undefined
           ? normalizeSlippage(input.maxSlippage)
           : task.maxSlippage;
+      const nextSizingMode =
+        input.sizingMode !== undefined
+          ? normalizeSizingMode(input.sizingMode)
+          : task.sizingMode;
+      const nextMaxTotalNotional =
+        input.maxTotalNotionalUsd !== undefined
+          ? normalizeOptionalMaxTotal(input.maxTotalNotionalUsd)
+          : task.maxTotalNotionalUsd;
+      const nextCoinWhitelist =
+        input.coinWhitelist !== undefined
+          ? normalizeCoinList(input.coinWhitelist, "coinWhitelist")
+          : task.coinWhitelist;
+      const nextCoinBlacklist =
+        input.coinBlacklist !== undefined
+          ? normalizeCoinList(input.coinBlacklist, "coinBlacklist")
+          : task.coinBlacklist;
+      const nextMaxPriceDrift =
+        input.maxPriceDriftPct !== undefined
+          ? normalizePriceDrift(input.maxPriceDriftPct)
+          : task.maxPriceDriftPct;
+      const nextMaxDrawdown =
+        input.maxDrawdownPct !== undefined
+          ? normalizeMaxDrawdown(input.maxDrawdownPct)
+          : task.maxDrawdownPct;
 
       const leaderChanged = nextLeader !== task.leaderAddress.toLowerCase();
       const modeChanged = nextMode !== task.mode;
@@ -309,14 +501,25 @@ export class TaskService {
         nextRatio !== task.ratio ||
         nextMaxNotional !== task.maxNotionalUsd ||
         nextMaxLeverage !== task.maxLeverage ||
-        nextMaxSlippage !== task.maxSlippage;
+        nextMaxSlippage !== task.maxSlippage ||
+        nextSizingMode !== task.sizingMode ||
+        nextMaxTotalNotional !== task.maxTotalNotionalUsd ||
+        !listsEqual(nextCoinWhitelist, task.coinWhitelist) ||
+        !listsEqual(nextCoinBlacklist, task.coinBlacklist) ||
+        nextMaxPriceDrift !== task.maxPriceDriftPct ||
+        nextMaxDrawdown !== task.maxDrawdownPct;
       const timestamp = this.now();
       this.db.transaction(() => {
         this.db.raw
           .prepare(
             `UPDATE copy_tasks
              SET leader_address = ?, mode = ?, ratio = ?, max_notional_usd = ?,
-                 max_leverage = ?, max_slippage = ?, updated_at = ?
+                 max_leverage = ?, max_slippage = ?, sizing_mode = ?,
+                 max_total_notional_usd = ?, coin_whitelist = ?,
+                 coin_blacklist = ?, max_price_drift_pct = ?,
+                 max_drawdown_pct = ?,
+                 peak_equity_usd = CASE WHEN max_drawdown_pct = ? THEN peak_equity_usd ELSE NULL END,
+                 updated_at = ?
              WHERE id = ?`,
           )
           .run(
@@ -326,6 +529,13 @@ export class TaskService {
             nextMaxNotional,
             nextMaxLeverage,
             nextMaxSlippage,
+            nextSizingMode,
+            nextMaxTotalNotional,
+            nextCoinWhitelist ? JSON.stringify(nextCoinWhitelist) : null,
+            nextCoinBlacklist ? JSON.stringify(nextCoinBlacklist) : null,
+            nextMaxPriceDrift,
+            nextMaxDrawdown,
+            nextMaxDrawdown,
             timestamp,
             task.id,
           );
@@ -371,8 +581,10 @@ export class TaskService {
     return `SELECT t.id, t.wallet_id, w.name AS wallet_name,
                    w.address AS wallet_address, t.leader_address, t.mode,
                    t.ratio, t.max_notional_usd, t.max_leverage, t.max_slippage,
-                   t.status, t.lock_baseline_ts, t.close_error, t.created_at,
-                   t.updated_at
+                   t.sizing_mode, t.max_total_notional_usd, t.coin_whitelist,
+                   t.coin_blacklist, t.max_price_drift_pct, t.max_drawdown_pct,
+                   t.peak_equity_usd, t.status, t.lock_baseline_ts,
+                   t.close_error, t.created_at, t.updated_at
             FROM copy_tasks t
             JOIN wallets w ON w.id = t.wallet_id`;
   }
@@ -448,6 +660,13 @@ export class TaskService {
       maxNotionalUsd: row.max_notional_usd,
       maxLeverage: row.max_leverage,
       maxSlippage: row.max_slippage,
+      sizingMode: row.sizing_mode,
+      maxTotalNotionalUsd: row.max_total_notional_usd,
+      coinWhitelist: parseCoinList(row.coin_whitelist),
+      coinBlacklist: parseCoinList(row.coin_blacklist),
+      maxPriceDriftPct: row.max_price_drift_pct,
+      maxDrawdownPct: row.max_drawdown_pct,
+      peakEquityUsd: row.peak_equity_usd,
       status: row.status,
       lockBaselineTs: row.lock_baseline_ts,
       closeError: row.close_error,

@@ -5,8 +5,8 @@
 
 ## 2. 任务风控配置 API
 
-- [ ] 2.1 扩展 `TaskService` / `routes/tasks.ts` / `TaskView`：新增 `sizingMode`、`maxTotalNotionalUsd`、`coinWhitelist`、`coinBlacklist`、`maxPriceDriftPct`、`maxDrawdownPct` 创建/更新校验、默认值与热更新参数检测、响应白名单序列化；单测覆盖默认兼容、非法值 400、数组规范化、null 清空与热更新触发对账
-- [ ] 2.2 更新控制台任务表单/任务卡片展示/编辑 V2 风控字段（sizing mode 选项、总敞口、白/黑名单、追高与回撤阈值），并保持 V1 字段布局与移动端响应式
+- [x] 2.1 扩展 `TaskService` / `routes/tasks.ts` / `TaskView`：新增 `sizingMode`、`maxTotalNotionalUsd`、`coinWhitelist`、`coinBlacklist`、`maxPriceDriftPct`、`maxDrawdownPct` 创建/更新校验、默认值与热更新参数检测、响应白名单序列化；单测覆盖默认兼容、非法值 400、数组规范化、null 清空与热更新触发对账（`v2TaskConfig.test.ts`，变更回撤配置时重置峰值）
+- [x] 2.2 更新控制台任务表单/任务卡片展示/编辑 V2 风控字段（sizing mode 选项、总敞口、白/黑名单、追高与回撤阈值），并保持 V1 字段布局与移动端响应式（表单新增字段与提示，任务卡片风控 chips；`npm run typecheck` 通过）
 
 ## 3. 净值比例跟单
 
