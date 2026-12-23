@@ -3,8 +3,10 @@ import { resolve } from "node:path";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { initializeMasterKey } from "./crypto.js";
+import { createLogger } from "./logger.js";
 
 const config = loadConfig();
+const logger = createLogger();
 
 try {
   await initializeMasterKey({
@@ -15,14 +17,7 @@ try {
   const app = buildApp();
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
-    console.log(
-      JSON.stringify({
-        level: "info",
-        time: new Date().toISOString(),
-        msg: "server shutting down",
-        signal,
-      }),
-    );
+    logger.info({ signal }, "server shutting down");
     await app.close();
     process.exit(0);
   };
@@ -35,24 +30,15 @@ try {
   });
 
   await app.listen({ host: config.host, port: config.port });
-  console.log(
-    JSON.stringify({
-      level: "info",
-      time: new Date().toISOString(),
-      msg: "server listening",
+  logger.info(
+    {
       hlNetwork: config.hlNetwork,
       host: config.host,
       port: config.port,
-    }),
+    },
+    "server listening",
   );
 } catch (error) {
-  console.error(
-    JSON.stringify({
-      level: "error",
-      time: new Date().toISOString(),
-      msg: "server failed to start",
-      error: error instanceof Error ? error.message : "unknown error",
-    }),
-  );
+  logger.error(error instanceof Error ? error : new Error("unknown error"), "server failed to start");
   process.exit(1);
 }
