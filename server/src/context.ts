@@ -10,6 +10,7 @@ import {
   type WalletServiceDeps,
 } from "./services/walletService.js";
 import { TaskService } from "./services/taskService.js";
+import { DashboardService } from "./services/dashboardService.js";
 
 export interface AppContextOptions {
   readonly db: AppDatabase;
@@ -32,6 +33,7 @@ export interface AppContext {
   readonly wallets: WalletService;
   readonly lifecycle: TaskLifecycleService;
   readonly tasks: TaskService;
+  readonly dashboard: DashboardService;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -62,6 +64,13 @@ export function createAppContext(options: AppContextOptions): AppContext {
     lifecycle,
     now: options.now,
   });
+  const dashboard = new DashboardService({
+    db: options.db,
+    exchange: options.exchange,
+    market: options.market,
+    wallets,
+    now: options.now,
+  });
   return {
     db: options.db,
     exchange: options.exchange,
@@ -70,5 +79,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     wallets,
     lifecycle,
     tasks,
+    dashboard,
   };
 }
