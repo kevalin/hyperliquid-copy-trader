@@ -1,6 +1,7 @@
 import { Decimal } from "decimal.js";
 
 import {
+  computeEffectiveRatio,
   computeTargetPosition,
   isMainPerpCoin,
 } from "../calculator.js";
@@ -18,7 +19,7 @@ export interface ComparisonRow {
   readonly delta: string | null;
   readonly isLocked: boolean;
   readonly isFollowed: boolean;
-  readonly targetReason: "ok" | "locked" | "market_unavailable";
+  readonly targetReason: "ok" | "locked" | "market_unavailable" | "equity_unavailable";
 }
 
 export interface ComparisonView {
@@ -26,6 +27,8 @@ export interface ComparisonView {
   readonly walletId: number;
   readonly leaderAddress: string;
   readonly ratio: string;
+  readonly sizingMode: "fixed_ratio" | "equity_ratio";
+  readonly effectiveRatio: string | null;
   readonly rows: ComparisonRow[];
   readonly updatedAt: number;
 }
@@ -80,6 +83,17 @@ export class ComparisonService {
       );
     }
     const sets = this.lifecycle.getRunner(taskId).coinSets.getSets(taskId);
+    let effectiveRatio: string | null;
+    try {
+      effectiveRatio = computeEffectiveRatio({
+        sizingMode: task.sizingMode,
+        ratio: task.ratio,
+        followerEquity: account.accountValue,
+        leaderEquity: leader.accountValue,
+      });
+    } catch {
+      effectiveRatio = null;
+    }
     const lockedSet = new Set(sets.locked.filter(isMainPerpCoin));
     const followedSet = new Set(sets.followed.filter(isMainPerpCoin));
     const followerPositions: Record<string, string> = {};
@@ -116,6 +130,7 @@ export class ComparisonService {
           normalize(followerPositions[coin]),
           lockedSet.has(coin),
           followedSet.has(coin),
+          effectiveRatio,
         ),
       ),
     );
@@ -124,6 +139,8 @@ export class ComparisonService {
       walletId: task.walletId,
       leaderAddress: task.leaderAddress,
       ratio: task.ratio,
+      sizingMode: task.sizingMode,
+      effectiveRatio,
       rows,
       updatedAt: this.now(),
     };
@@ -136,6 +153,7 @@ export class ComparisonService {
     followerPos: string,
     isLocked: boolean,
     isFollowed: boolean,
+    effectiveRatio: string | null,
   ): Promise<ComparisonRow> {
     if (isLocked) {
       return {
@@ -162,6 +180,18 @@ export class ComparisonService {
         targetReason: "ok",
       };
     }
+    if (effectiveRatio === null) {
+      return {
+        coin,
+        leaderPos,
+        targetPos: null,
+        followerPos,
+        delta: null,
+        isLocked: false,
+        isFollowed,
+        targetReason: "equity_unavailable",
+      };
+    }
     try {
       const context = await this.market.getMarketContext(coin);
       if (context.meta.isDelisted) {
@@ -178,7 +208,7 @@ export class ComparisonService {
       }
       const target = computeTargetPosition({
         leaderPos,
-        ratio: task.ratio,
+        ratio: effectiveRatio,
         markPx: context.markPx,
         szDecimals: context.meta.szDecimals,
         maxNotionalUsd: task.maxNotionalUsd,

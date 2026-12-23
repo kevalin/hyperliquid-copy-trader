@@ -11,7 +11,7 @@
 ## 3. 净值比例跟单
 
 - [x] 3.1 扩展交易所契约与 `HLAdapter`：`LeaderPositionSnapshot` 增加可选 `accountValue` 与 `entryPrices`，解析 `marginSummary.accountValue` 与各仓位 `entryPx`；单测覆盖缺失/格式错误安全返回（`hlAdapter.test.ts`）
-- [ ] 3.2 实现 `computeEffectiveRatio` 纯函数并在 `TaskRunner`（含 `replanIncrease`）与 `ComparisonService` 接入：净值缺失/非正安全中止并记录 `equity_unavailable`，比较行支持 `targetReason="equity_unavailable"`；单测覆盖动态比例、Leader 充值降杠杆、Follower/Leader 净值异常不误平仓
+- [x] 3.2 实现 `computeEffectiveRatio` 纯函数并在 `TaskRunner`（含 `replanIncrease`）与 `ComparisonService` 接入：净值缺失/非正安全中止并记录 `equity_unavailable`，比较行支持 `targetReason="equity_unavailable"`；单测覆盖动态比例、Leader 充值降杠杆、Follower/Leader 净值异常不误平仓（`v2EquitySizing.test.ts`，前端对比展示当前有效比例/净值异常）
 
 ## 4. 总敞口、币种过滤与防追高
 

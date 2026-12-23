@@ -27,6 +27,9 @@ function rowStatusLabel(row: ComparisonView["rows"][number]): string {
   if (row.targetReason === "market_unavailable") {
     return "行情不可用";
   }
+  if (row.targetReason === "equity_unavailable") {
+    return "净值不可用";
+  }
   return row.isFollowed ? "跟随中" : "未跟随";
 }
 
@@ -209,8 +212,16 @@ export function ComparisonPanel({
             </code>
           </div>
           <div className="context-item">
-            <span className="context-label">比例</span>
-            <span>{selectedTask.ratio}</span>
+            <span className="context-label">
+              {selectedTask.sizingMode === "equity_ratio" ? "风险系数" : "比例"}
+            </span>
+            <span>
+              {selectedTask.ratio}
+              {comparison?.effectiveRatio &&
+              selectedTask.sizingMode === "equity_ratio"
+                ? `（当前有效 ${comparison.effectiveRatio}）`
+                : ""}
+            </span>
           </div>
         </div>
       ) : null}
@@ -254,7 +265,7 @@ export function ComparisonPanel({
                 </thead>
                 <tbody>
                   {comparison.rows.map((row) => {
-                    const unavailable = row.targetReason === "market_unavailable";
+                    const unavailable = row.targetReason !== "ok";
                     return (
                       <tr
                         key={row.coin}

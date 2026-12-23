@@ -29,6 +29,43 @@ export interface TargetInput {
   readonly maxNotionalUsd?: string | undefined;
 }
 
+export type SizingMode = "fixed_ratio" | "equity_ratio";
+
+export interface EffectiveRatioInput {
+  readonly sizingMode: SizingMode;
+  readonly ratio: string;
+  readonly followerEquity?: string | undefined;
+  readonly leaderEquity?: string | undefined;
+}
+
+export function computeEffectiveRatio(input: EffectiveRatioInput): string {
+  const ratio = parseDecimal(input.ratio, "ratio");
+  if (ratio.lt(0)) {
+    throw new CalculatorError("Ratio must be non-negative");
+  }
+  if (input.sizingMode === "fixed_ratio") {
+    return decimalString(ratio);
+  }
+  if (input.sizingMode !== "equity_ratio") {
+    throw new CalculatorError("Invalid sizing mode");
+  }
+  if (input.followerEquity === undefined || input.leaderEquity === undefined) {
+    throw new CalculatorError("Equity unavailable");
+  }
+  let followerEquity: Decimal;
+  let leaderEquity: Decimal;
+  try {
+    followerEquity = parseDecimal(input.followerEquity, "follower equity");
+    leaderEquity = parseDecimal(input.leaderEquity, "leader equity");
+  } catch {
+    throw new CalculatorError("Equity unavailable");
+  }
+  if (!followerEquity.gt(0) || !leaderEquity.gt(0)) {
+    throw new CalculatorError("Equity unavailable");
+  }
+  return decimalString(followerEquity.div(leaderEquity).times(ratio));
+}
+
 export type OrderSide = "buy" | "sell";
 export type PlanLegKind =
   | "open"

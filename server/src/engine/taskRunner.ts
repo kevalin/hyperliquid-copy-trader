@@ -1,6 +1,7 @@
 import { Decimal } from "decimal.js";
 
 import {
+  computeEffectiveRatio,
   planRebalance,
   type RebalancePlan,
 } from "../calculator.js";
@@ -77,6 +78,7 @@ interface TaskRow {
   readonly max_notional_usd: string;
   readonly max_leverage: number;
   readonly max_slippage: string;
+  readonly sizing_mode: "fixed_ratio" | "equity_ratio";
   readonly status: string;
   readonly lock_baseline_ts: number | null;
 }
@@ -93,6 +95,7 @@ interface RoundContext {
   readonly leader: LeaderPositionSnapshot;
   readonly followerPositions: Record<string, string>;
   readonly marketByCoin: Map<string, MarketContext>;
+  readonly effectiveRatio: string;
   readonly bypassBackoff: boolean;
   readonly triggerSource: string;
   readonly triggeredAt: number;
@@ -280,6 +283,23 @@ export class TaskRunner {
     }
     const followerPositions = positionsToMap(account.positions);
 
+    let effectiveRatio: string;
+    try {
+      effectiveRatio = computeEffectiveRatio({
+        sizingMode: task.sizing_mode,
+        ratio: task.ratio,
+        followerEquity: account.accountValue,
+        leaderEquity: leader.accountValue,
+      });
+    } catch (error) {
+      this.logAbort(
+        task,
+        options.triggerSource,
+        `equity_unavailable: ${safeError(error)}`,
+      );
+      return { status: "aborted", submitted: 0, reason: "equity_unavailable" };
+    }
+
     let sets;
     try {
       sets = this.coinSets.reconcile(
@@ -298,6 +318,7 @@ export class TaskRunner {
       leader,
       followerPositions,
       marketByCoin: new Map(),
+      effectiveRatio,
       bypassBackoff: options.bypassBackoff === true,
       triggerSource: options.triggerSource,
       triggeredAt: options.triggeredAt ?? this.now(),
@@ -359,7 +380,7 @@ export class TaskRunner {
       followerPos,
       markPx: ctx.markPx,
       midPx: ctx.midPx,
-      ratio: round.task.ratio,
+      ratio: round.effectiveRatio,
       maxNotionalUsd: round.task.max_notional_usd,
       maxSlippage: round.task.max_slippage,
     });
@@ -471,7 +492,7 @@ export class TaskRunner {
       followerPos: followerPositions[coin] ?? "0",
       markPx: ctx.markPx,
       midPx: ctx.midPx,
-      ratio: task.ratio,
+      ratio: round.effectiveRatio,
       maxNotionalUsd: task.max_notional_usd,
       maxSlippage: task.max_slippage,
     });
@@ -831,7 +852,7 @@ export class TaskRunner {
       .prepare(
         `SELECT t.id, t.wallet_id, w.name AS wallet_name, t.leader_address,
                 t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
-                t.max_slippage, t.status, t.lock_baseline_ts
+                t.max_slippage, t.sizing_mode, t.status, t.lock_baseline_ts
          FROM copy_tasks t
          JOIN wallets w ON w.id = t.wallet_id
          WHERE t.id = ?`,

@@ -123,7 +123,11 @@ export interface ComparisonRow {
   readonly delta: string | null;
   readonly isLocked: boolean;
   readonly isFollowed: boolean;
-  readonly targetReason: "ok" | "locked" | "market_unavailable";
+  readonly targetReason:
+    | "ok"
+    | "locked"
+    | "market_unavailable"
+    | "equity_unavailable";
 }
 
 export interface ComparisonView {
@@ -131,6 +135,8 @@ export interface ComparisonView {
   readonly walletId: number;
   readonly leaderAddress: string;
   readonly ratio: string;
+  readonly sizingMode: "fixed_ratio" | "equity_ratio";
+  readonly effectiveRatio: string | null;
   readonly rows: ComparisonRow[];
   readonly updatedAt: number;
 }
