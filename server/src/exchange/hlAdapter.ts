@@ -329,6 +329,14 @@ export class HLAdapter implements ExchangePort {
     return this.resolveWalletRole(address, privateKey);
   }
 
+  async metaAndAssetCtxs(): Promise<unknown> {
+    return this.info.metaAndAssetCtxs();
+  }
+
+  async allMids(): Promise<unknown> {
+    return this.info.allMids();
+  }
+
   async getLeaderPositions(
     leaderAddress: string,
   ): Promise<{

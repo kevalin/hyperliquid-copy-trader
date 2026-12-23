@@ -339,6 +339,13 @@ export class TaskLifecycleService {
     });
   }
 
+  shutdown(): void {
+    for (const runner of this.runners.values()) {
+      runner.close();
+    }
+    this.runners.clear();
+  }
+
   snapshot(taskId: number): TaskStateSnapshot {
     const task = this.requireTask(taskId);
     const runner = this.getRunner(taskId);

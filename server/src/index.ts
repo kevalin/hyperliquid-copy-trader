@@ -1,24 +1,66 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
+import { createAppContext } from "./context.js";
 import { initializeMasterKey } from "./crypto.js";
+import { AppDatabase } from "./db/index.js";
+import { StartupService } from "./engine/startup.js";
+import { createHlAdapter } from "./exchange/hlAdapter.js";
+import { MarketCache } from "./exchange/marketCache.js";
+import { NonceManager } from "./exchange/nonceManager.js";
 import { createLogger } from "./logger.js";
 
 const config = loadConfig();
 const logger = createLogger();
 
 try {
-  await initializeMasterKey({
-    dataDir: resolve(process.cwd(), "data"),
+  const dataDir = resolve(process.cwd(), "data");
+  const { key } = await initializeMasterKey({
+    dataDir,
     envKey: config.encryptionKey,
   });
+  const db = new AppDatabase(join(dataDir, "app.db"));
+  const nonceManager = new NonceManager();
+  const exchange = createHlAdapter({
+    network: config.hlNetwork,
+    timeoutMs: 9_000,
+    nonceManager,
+  });
+  const market = new MarketCache(exchange);
+  const context = createAppContext({
+    db,
+    exchange,
+    market,
+    masterKey: key,
+  });
 
-  const app = buildApp();
+  const startup = new StartupService({
+    db,
+    lifecycle: context.lifecycle,
+  });
+  const report = await startup.run();
+  logger.info(
+    {
+      processedIntents: report.processedIntentIds.length,
+      unresolvedIntents: report.unresolvedIntentIds.length,
+      reconciledTasks: report.reconciledTaskIds.length,
+      continuedClosingTasks: report.continuedClosingTaskIds.length,
+      failures: report.failures.length,
+    },
+    "startup orchestration completed",
+  );
+
+  const app = buildApp({
+    context,
+    accessPassword: config.accessPassword,
+  });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     logger.info({ signal }, "server shutting down");
     await app.close();
+    context.lifecycle.shutdown();
+    db.close();
     process.exit(0);
   };
 
@@ -39,6 +81,9 @@ try {
     "server listening",
   );
 } catch (error) {
-  logger.error(error instanceof Error ? error : new Error("unknown error"), "server failed to start");
+  logger.error(
+    error instanceof Error ? error : new Error("unknown error"),
+    "server failed to start",
+  );
   process.exit(1);
 }
