@@ -283,13 +283,14 @@ describe("HLAdapter account and market data mapping", () => {
     expect(fills[0]?.side).toBe("sell");
   });
 
-  it("maps leader positions into a signed map", async () => {
+  it("maps leader positions, equity and entry prices", async () => {
     const adapter = makeAdapter(
       makeInfo({
         clearinghouse: {
           time: 123,
+          marginSummary: { accountValue: "54321.75" },
           assetPositions: [
-            { position: { coin: "BTC", szi: "0.5" } },
+            { position: { coin: "BTC", szi: "0.5", entryPx: "92000.5" } },
             { position: { coin: "ETH", szi: "-2" } },
           ],
         },
@@ -302,6 +303,25 @@ describe("HLAdapter account and market data mapping", () => {
         BTC: { leverage: 1, isCross: true },
         ETH: { leverage: 1, isCross: true },
       },
+      accountValue: "54321.75",
+      entryPrices: { BTC: "92000.5" },
+    });
+  });
+
+  it("falls back safely when leader equity or entry price is missing", async () => {
+    const adapter = makeAdapter(
+      makeInfo({
+        clearinghouse: {
+          time: 124,
+          assetPositions: [
+            { position: { coin: "BTC", szi: "0.5", entryPx: null } },
+          ],
+        },
+      }),
+    );
+    expect(await adapter.getLeaderPositions(MASTER)).toMatchObject({
+      accountValue: "0",
+      entryPrices: {},
     });
   });
 });

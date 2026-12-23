@@ -79,6 +79,8 @@ export interface LeaderPositionSnapshot {
   readonly time: number;
   readonly positions: Record<string, string>;
   readonly leverages: Record<string, LeaderLeverage>;
+  readonly accountValue?: string | undefined;
+  readonly entryPrices?: Record<string, string> | undefined;
 }
 
 export interface WalletRoleResult {

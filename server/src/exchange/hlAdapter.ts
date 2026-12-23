@@ -343,14 +343,18 @@ export class HLAdapter implements ExchangePort {
     readonly time: number;
     readonly positions: Record<string, string>;
     readonly leverages: Record<string, { readonly leverage: number; readonly isCross: boolean }>;
+    readonly accountValue: string;
+    readonly entryPrices: Record<string, string>;
   }> {
     const user = normalizeAddress(leaderAddress);
     const raw = record(await this.info.clearinghouseState({ user })) ?? {};
+    const margin = record(raw.marginSummary) ?? {};
     const positions: Record<string, string> = {};
     const leverages: Record<
       string,
       { readonly leverage: number; readonly isCross: boolean }
     > = {};
+    const entryPrices: Record<string, string> = {};
     for (const position of mapPositions(raw.assetPositions)) {
       if (position.coin) {
         positions[position.coin] = position.szi;
@@ -358,9 +362,18 @@ export class HLAdapter implements ExchangePort {
           leverage: position.leverage,
           isCross: position.leverageType === "cross",
         };
+        if (position.entryPx !== null && position.entryPx !== "") {
+          entryPrices[position.coin] = position.entryPx;
+        }
       }
     }
-    return { time: num(raw.time, this.now()), positions, leverages };
+    return {
+      time: num(raw.time, this.now()),
+      positions,
+      leverages,
+      accountValue: str(margin.accountValue, "0"),
+      entryPrices,
+    };
   }
 
   async getAccountState(addressValue: string): Promise<AccountState> {
