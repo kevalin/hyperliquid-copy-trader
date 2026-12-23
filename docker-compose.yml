@@ -1,0 +1,20 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hl-copy-trader:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    environment:
+      HL_NETWORK: ${HL_NETWORK:-mainnet}
+      HOST: 0.0.0.0
+      PORT: 3000
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      ACCESS_PASSWORD: ${ACCESS_PASSWORD:-}
+    volumes:
+      - hl-data:/app/data
+
+volumes:
+  hl-data:

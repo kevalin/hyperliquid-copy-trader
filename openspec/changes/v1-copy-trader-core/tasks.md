@@ -1,9 +1,9 @@
 ## 1. 验证门槛与工程骨架
 
 - [ ] 1.1 在 Hyperliquid 测试网执行 `cloid` 探针 P1–P5（正常成交查询、未提交查询、同 `cloid` 立即/延迟重放、短超时不确定提交、拒单后重放），验证交易所返回、成交数量与仓位变化，并把原始结果和重放策略记录到 README；密钥只从环境变量读取
-- [ ] 1.2 建立 TypeScript 项目结构、构建与测试脚本（`dev/build/test/typecheck`），提供 `package.json` 与基础配置，验证安装后 `npm run typecheck`、`npm test` 可运行
-- [ ] 1.3 实现环境变量配置解析与校验（主网/测试网、端口、加密密钥、访问密码、告警留空），编写默认值与非法值单测，验证 `.env.example` 不含真实密钥
-- [ ] 1.4 建立多阶段 `Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.gitignore`：非 root `node` 用户、`/app/data` 权限、卷挂载、默认 `127.0.0.1:3000` 与健康检查；验证全新 volume 可启动
+- [x] 1.2 建立 TypeScript 项目结构、构建与测试脚本（`dev/build/test/typecheck`），提供 `package.json` 与基础配置，验证安装后 `npm run typecheck`、`npm test` 可运行
+- [x] 1.3 实现环境变量配置解析与校验（主网/测试网、监听地址/端口、加密密钥、访问密码），编写默认值与非法值单测，验证 `.env.example` 不含真实密钥
+- [x] 1.4 建立多阶段 `Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.gitignore`：非 root `node` 用户、`/app/data` 权限、卷挂载、默认 `127.0.0.1:3000` 与健康检查；验证全新 volume 可启动
 
 ## 2. 持久化、加密与日志基础
 

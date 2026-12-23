@@ -1,0 +1,26 @@
+{
+  "name": "hl-copy-trader",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal Hyperliquid perpetual copy-trading console",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently --kill-others-on-fail --names server,web \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm run dev --workspace @hl-copy-trader/server",
+    "dev:web": "npm run dev --workspace @hl-copy-trader/web",
+    "build": "npm run build --workspace @hl-copy-trader/server && npm run build --workspace @hl-copy-trader/web",
+    "typecheck": "npm run typecheck --workspace @hl-copy-trader/server && npm run typecheck --workspace @hl-copy-trader/web",
+    "test": "npm run test --workspace @hl-copy-trader/server"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3"
+  }
+}
