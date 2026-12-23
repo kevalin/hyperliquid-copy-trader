@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance } from "fastify";
 
 import type { AppContext } from "./context.js";
@@ -18,6 +22,7 @@ export interface BuildAppOptions {
   readonly now?: (() => number) | undefined;
   readonly allowedHosts?: readonly string[] | undefined;
   readonly maxAuthFailures?: number | undefined;
+  readonly webRoot?: string | undefined;
 }
 
 export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
@@ -85,6 +90,14 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
 
   app.get("/api/health", async () => ({ status: "ok" }));
+
+  if (options.webRoot && existsSync(join(options.webRoot, "index.html"))) {
+    app.register(fastifyStatic, {
+      root: options.webRoot,
+      prefix: "/",
+      decorateReply: false,
+    });
+  }
 
   if (options.context) {
     registerWalletRoutes(app, options.context.wallets);

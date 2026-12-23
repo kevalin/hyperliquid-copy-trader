@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
@@ -68,10 +69,12 @@ try {
   );
   await runtime.start();
 
+  const webRoot = fileURLToPath(new URL("../../web/dist", import.meta.url));
   const app = buildApp({
     context,
     accessPassword: config.accessPassword,
     allowedHosts: [config.host],
+    webRoot,
   });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
