@@ -1,4 +1,5 @@
 import type { AppDatabase } from "./db/index.js";
+import { AlertNotifier } from "./alerts/alertNotifier.js";
 import type { ExchangePort } from "./exchange/types.js";
 import type { MarketDataSource } from "./engine/taskRunner.js";
 import {
@@ -27,6 +28,7 @@ export interface AppContextOptions {
   readonly settleTimeoutMs?: number | undefined;
   readonly retryDelayMs?: number | undefined;
   readonly backoff?: TaskLifecycleDeps["backoff"];
+  readonly alerts?: AlertNotifier | undefined;
 }
 
 export interface AppContext {
@@ -42,6 +44,7 @@ export interface AppContext {
   readonly logs: ExecutionLogService;
   readonly emergency: EmergencyService;
   readonly quality: QualityService;
+  readonly alerts: AlertNotifier;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -95,6 +98,7 @@ export function createAppContext(options: AppContextOptions): AppContext {
     db: options.db,
     now: options.now,
   });
+  const alerts = options.alerts ?? new AlertNotifier();
   return {
     db: options.db,
     exchange: options.exchange,
@@ -108,5 +112,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     logs,
     emergency,
     quality,
+    alerts,
   };
 }

@@ -32,7 +32,7 @@
 
 ## 7. 告警、临期、卡顿与 WS 监控
 
-- [ ] 7.1 实现 `AlertNotifier`（Telegram/Webhook、超时、节流失效隔离、脱敏、未配置 no-op、`flush` 测试支持）接入 context；单测用注入 fetch 验证 payload/节流/失败/超时/无敏感泄露
+- [x] 7.1 实现 `AlertNotifier`（Telegram/Webhook、超时、节流失效隔离、脱敏、未配置 no-op、`flush` 测试支持）接入 context；单测用注入 fetch 验证 payload/节流/失败/超时/无敏感泄露
 - [ ] 7.2 接入关键事件告警：TaskRunner 拒单（auth/api）、持续偏差 >90s 跟踪、回撤熔断已接；TaskLifecycle 平仓失败；日志/测试验证
 - [ ] 7.3 实现 API Wallet 临期监控（ExchangePort 可选 `getAgentExpiry` + HLAdapter 实现 + `WalletHealthMonitor` 周期检查 48h/已过期告警）；单测覆盖主私钥不告警、临期/过期、读取失败隔离
 - [ ] 7.4 实现 Runtime 卡顿与 WS 断连监控：`periodicTick` 记录实际间隔，>45s 触发 `SYSTEM_STALL` + `hub.forceReconnect()` + 全量补漏；`LeaderDataHub.isConnected` + 断连 >60s 告警；单测用假时钟/假 WS 覆盖阈值、重连、恢复重置
