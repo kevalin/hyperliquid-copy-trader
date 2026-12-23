@@ -443,6 +443,12 @@ V1 数据库启动时幂等补充新列，未配置 V2 字段的旧任务行为�
   - 结果：`docker compose up -d --build` 返回 0，构建耗时 **46s**；容器 `case-study-app-1` 健康状态 `healthy`；`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`，静态 CSS 资源 `200`；响应头 `Cache-Control: no-store`；伪造 Host 请求 → `403`。
   - 开启 `ACCESS_PASSWORD` 后重新 `docker compose up -d`：容器 `HEALTHCHECK` 仍为 `healthy`（健康检查自动携带 Basic 凭据），未认证访问 `/api/health` 与 `/` → `401`，携带正确凭据 → `200`。
   - 测试完成后已删除临时 `.env` 并 `docker compose down`。
+- **V2 Docker 重建启动实测（2026-12-23，含既有数据卷）**：
+  - 命令：`docker compose up -d --build` → 返回码 0，镜像 `hl-copy-trader:local` 重建后容器 `case-study-app-1` 为 `Up (healthy)`，端口仍仅绑定 `127.0.0.1:3000`。
+  - 接口验证：`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`；`POST /api/emergency/kill-all`（空体）→ `200 {"results":[],"total":0,"succeeded":0,"failed":0}`；`GET /api/tasks/1/quality` → `404 TASK_NOT_FOUND`；响应含 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+  - 启动日志（脱敏检查）：出现 `Master key separation warning`（`masterKeySource=file`，无任何密钥字符）与 `ACCESS_PASSWORD is not set` 警告；`database backup created` 输出备份文件名但不含敏感内容；`alertsEnabled:false`；`copy runtime started` 与 `server listening`。
+  - 热备验证：容器内 `/app/data/backups` 权限 `drwx------`（`0700`），生成 `app-20261223-151456.db` 权限 `-rw-------`（`0600`）。
+  - 浏览器手工验证（模拟 API + ego-browser，390×844 DPR 2）：新建任务表单展示并成功提交 V2 字段（净值比例、总敞口 $2,500、币种白/黑名单、防追高 2%、回撤熔断 15%），任务卡片正确展示风险摘要，`scrollWidth === innerWidth === 390`；质量页低样本提示/切换/失败保留旧数据、紧急全停二次确认及成功/失败结果均已验证。
 - **AC-20 私钥零泄露（离线与模拟 API 范围实测）**：
   - 自动化测试 `walletRoutes.test.ts`：新增/编辑/失败错误响应不含私钥明文、裸 64 位串、密文或 IV 字段；数据库行中 `encrypted_private_key` 不含明文私钥；上游错误中夹带私钥时返回给客户端的错误已清洗。`logger.test.ts`：Pino 日志对私钥、密码、Token 与 Authorization 头脱敏。
   - 浏览器手工验证（模拟 API）：私钥输入框为 `type=password`，保存后输入框即从 DOM 移除；保存后的页面文本与完整 HTML 均不含输入的测试私钥；后端响应白名单也不返回私钥。
