@@ -8,6 +8,7 @@ export interface MarketMeta {
   readonly szDecimals: number;
   readonly maxLeverage: number;
   readonly isDelisted: boolean;
+  readonly assetIndex?: number;
 }
 
 export interface PositionData {

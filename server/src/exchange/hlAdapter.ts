@@ -373,7 +373,7 @@ export class HLAdapter implements ExchangePort {
     }
     const raw = record(await this.info.meta()) ?? {};
     const metas = new Map<string, MarketMeta>();
-    for (const entry of array(raw.universe)) {
+    for (const [index, entry] of array(raw.universe).entries()) {
       const item = record(entry);
       if (!item) {
         continue;
@@ -387,6 +387,7 @@ export class HLAdapter implements ExchangePort {
         szDecimals: num(item.szDecimals),
         maxLeverage: num(item.maxLeverage),
         isDelisted: item.isDelisted === true,
+        assetIndex: index,
       });
     }
     this.metaCache = { expiresAt: this.now() + 60_000, metas };
