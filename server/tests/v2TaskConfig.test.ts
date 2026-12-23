@@ -255,7 +255,8 @@ describe("V2 task risk configuration", () => {
     expect(response.json()).toMatchObject({
       maxPriceDriftPct: "0.02",
       maxDrawdownPct: "0.25",
-      peakEquityUsd: null,
+      // The param_change reconcile initializes the reset peak to current equity.
+      peakEquityUsd: "1000",
     });
   });
 });

@@ -160,6 +160,11 @@ export class TaskLifecycleService {
         settlePollMs: this.settlePollMs,
         settleTimeoutMs: this.settleTimeoutMs,
         priceReference: this.priceReferenceStore,
+        onBreakerTriggered: (taskId, _reason) => {
+          void Promise.resolve()
+            .then(() => this.stop(taskId, { closePositions: true }))
+            .catch(() => undefined);
+        },
         ...(this.backoff ? { backoff: this.backoff } : {}),
       });
       this.runners.set(taskId, runner);
@@ -211,7 +216,8 @@ export class TaskLifecycleService {
         const update = this.db.raw
           .prepare(
             `UPDATE copy_tasks
-             SET status = 'running', close_error = NULL, updated_at = ?
+             SET status = 'running', close_error = NULL, peak_equity_usd = NULL,
+                 updated_at = ?
              WHERE id = ? AND status = 'stopped'`,
           )
           .run(timestamp, taskId);
@@ -307,7 +313,8 @@ export class TaskLifecycleService {
         this.db.raw
           .prepare(
             `UPDATE copy_tasks
-             SET status = 'stopped', close_error = NULL, updated_at = ?
+             SET status = 'stopped', close_error = NULL, peak_equity_usd = NULL,
+                 updated_at = ?
              WHERE id = ?`,
           )
           .run(timestamp, taskId);
@@ -440,7 +447,8 @@ export class TaskLifecycleService {
         this.db.raw
           .prepare(
             `UPDATE copy_tasks
-             SET status = 'stopped', close_error = NULL, updated_at = ?
+             SET status = 'stopped', close_error = NULL, peak_equity_usd = NULL,
+                 updated_at = ?
              WHERE id = ? AND status = 'closing'`,
           )
           .run(timestamp, taskId);

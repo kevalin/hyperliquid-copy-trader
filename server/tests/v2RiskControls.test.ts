@@ -5,7 +5,9 @@ import { AppDatabase } from "../src/db/index.js";
 import {
   TaskRunner,
   type MarketDataSource,
+  type TaskRunnerDeps,
 } from "../src/engine/taskRunner.js";
+import { TaskLifecycleService } from "../src/engine/taskLifecycle.js";
 import { PriceReferenceStore } from "../src/engine/priceReferenceStore.js";
 import type {
   AccountState,
@@ -216,6 +218,7 @@ export interface HarnessOptions {
   };
   readonly markets?: Record<string, { markPx?: string; midPx?: string }>;
   readonly priceReference?: PriceReferenceStore;
+  readonly onBreakerTriggered?: TaskRunnerDeps["onBreakerTriggered"];
 }
 
 const databases: AppDatabase[] = [];
@@ -295,8 +298,112 @@ export function setupRiskHarness(options: HarnessOptions = {}) {
     settlePollMs: 1,
     settleTimeoutMs: 30,
     priceReference: options.priceReference,
+    onBreakerTriggered: options.onBreakerTriggered,
   });
   return { db, exchange, market, runner };
+}
+
+export function setupLifecycleHarness(options: {
+  readonly maxDrawdownPct?: string | null;
+  readonly peakEquityUsd?: string | null;
+  readonly accountEquity?: string;
+  readonly accountPositions?: Record<string, string>;
+  readonly followed?: string[];
+  readonly placeRejected?: boolean;
+} = {}) {
+  const db = new AppDatabase(":memory:");
+  databases.push(db);
+  db.raw
+    .prepare(
+      `INSERT INTO wallets
+       (id, name, address, is_subaccount, encrypted_private_key, iv, auth_tag, created_at, updated_at)
+       VALUES (1, 'Follower', ?, 0, 'x', 'y', 'z', ?, ?)`,
+    )
+    .run(WALLET, T0, T0);
+  db.raw
+    .prepare(
+      `INSERT INTO copy_tasks
+       (id, wallet_id, leader_address, mode, ratio, max_notional_usd,
+        max_leverage, max_slippage, max_drawdown_pct, peak_equity_usd,
+        status, created_at, updated_at)
+       VALUES (1, 1, ?, 'sync', '1', '1000000', 10, '0.01', ?, ?, 'running', ?, ?)`,
+    )
+    .run(
+      LEADER,
+      options.maxDrawdownPct ?? null,
+      options.peakEquityUsd ?? null,
+      T0,
+      T0,
+    );
+  for (const coin of options.followed ?? []) {
+    db.raw
+      .prepare(
+        "INSERT INTO followed_coins (task_id, coin, added_at) VALUES (1, ?, ?)",
+      )
+      .run(coin, T0);
+  }
+  const exchange = new RiskFakeExchange();
+  const market = new RiskFakeMarket();
+  market.set("BTC", "100");
+  market.set("ETH", "50");
+  exchange.leaderSnapshot = {
+    time: T0,
+    positions: {},
+    leverages: {},
+    accountValue: "100000",
+    entryPrices: {},
+  };
+  exchange.setAccount(
+    WALLET,
+    options.accountEquity ?? "10000",
+    options.accountPositions ?? {},
+  );
+  if (options.placeRejected) {
+    exchange.placeBehavior = () => ({
+      status: "rejected",
+      orderId: null,
+      filledQty: "",
+      avgPx: null,
+      error: "Insufficient margin to place order",
+      failureKind: "api",
+    });
+  }
+  const lifecycle = new TaskLifecycleService({
+    db,
+    exchange: exchange as unknown as ExchangePort,
+    market,
+    signerForWallet: async () => ({
+      address: WALLET,
+      privateKey: KEY,
+      isSubaccount: false,
+      vaultAddress: null,
+    }),
+    now: () => T0,
+    sleep: async () => undefined,
+    settlePollMs: 1,
+    settleTimeoutMs: 30,
+    retryDelayMs: 0,
+  });
+  return { db, exchange, market, lifecycle };
+}
+
+async function waitForStatus(
+  db: AppDatabase,
+  expected: string,
+  attempts = 50,
+): Promise<string> {
+  let status = "";
+  for (let i = 0; i < attempts; i += 1) {
+    const row = db.raw
+      .prepare("SELECT status FROM copy_tasks WHERE id = 1")
+      .get() as { status?: string } | undefined;
+    status = row?.status ?? "";
+    if (status === expected) {
+      return status;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  return status;
 }
 
 describe("V2 coin filtering", () => {
@@ -561,5 +668,186 @@ describe("V2 anti-chase price drift guard", () => {
     });
     const allowed = await noReference.runner.runReconcile({ triggerSource: "timer" });
     expect(allowed).toMatchObject({ status: "completed", submitted: 1 });
+  });
+});
+
+describe("V2 drawdown circuit breaker", () => {
+  it("initializes, raises and preserves the equity high-water mark", async () => {
+    const { db, exchange, runner } = setupRiskHarness({
+      maxDrawdownPct: "0.15",
+      account: { equity: "10000" },
+    });
+    const peak = () =>
+      (
+        db.raw
+          .prepare("SELECT peak_equity_usd FROM copy_tasks WHERE id = 1")
+          .get() as { peak_equity_usd: string | null }
+      ).peak_equity_usd;
+
+    await runner.runReconcile({ triggerSource: "timer" });
+    expect(peak()).toBe("10000");
+
+    exchange.setAccount(WALLET, "12000");
+    await runner.runReconcile({ triggerSource: "timer" });
+    expect(peak()).toBe("12000");
+
+    exchange.setAccount(WALLET, "10300");
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "completed" });
+    expect(peak()).toBe("12000");
+
+    exchange.setAccount(WALLET, "10200");
+    const boundary = await runner.runReconcile({ triggerSource: "timer" });
+    expect(boundary).toMatchObject({
+      status: "aborted",
+      reason: "max_drawdown_breaker",
+      riskBreaker: true,
+    });
+    expect(peak()).toBe("12000");
+  });
+
+  it("aborts the round, audits and notifies on threshold breach", async () => {
+    const calls: Array<{
+      taskId: number;
+      reason: string;
+      details?: Record<string, string>;
+    }> = [];
+    const { db, exchange, runner } = setupRiskHarness({
+      maxDrawdownPct: "0.15",
+      leader: { positions: { ETH: "1" } },
+      account: { equity: "8400" },
+      onBreakerTriggered: (taskId, reason, details) => {
+        calls.push({ taskId, reason, details });
+      },
+    });
+    db.raw
+      .prepare("UPDATE copy_tasks SET peak_equity_usd = '10000' WHERE id = 1")
+      .run();
+    const outcome = await runner.runReconcile({ triggerSource: "timer" });
+    expect(outcome).toMatchObject({
+      status: "aborted",
+      submitted: 0,
+      reason: "max_drawdown_breaker",
+      riskBreaker: true,
+    });
+    expect(exchange.placeCalls).toHaveLength(0);
+    expect(calls).toEqual([
+      {
+        taskId: 1,
+        reason: "max_drawdown_breaker",
+        details: {
+          peakEquityUsd: "10000",
+          currentEquityUsd: "8400",
+          drawdownPct: "0.16",
+        },
+      },
+    ]);
+    expect(
+      db.raw
+        .prepare(
+          "SELECT trigger_source, coin, result, reason FROM execution_logs ORDER BY id DESC LIMIT 1",
+        )
+        .get(),
+    ).toEqual({
+      trigger_source: "risk_breaker",
+      coin: "*",
+      result: "skipped",
+      reason: "max_drawdown_breaker",
+    });
+  });
+
+  it("auto stops and closes followed positions through lifecycle", async () => {
+    const { db, exchange, lifecycle } = setupLifecycleHarness({
+      maxDrawdownPct: "0.15",
+      peakEquityUsd: "10000",
+      accountEquity: "8400",
+      accountPositions: { BTC: "1" },
+      followed: ["BTC"],
+    });
+    const outcome = await lifecycle.reconcile(1, { triggerSource: "timer" });
+    expect(outcome).toMatchObject({
+      status: "aborted",
+      reason: "max_drawdown_breaker",
+      riskBreaker: true,
+    });
+    expect(await waitForStatus(db, "stopped")).toBe("stopped");
+    expect(exchange.placeCalls).toHaveLength(1);
+    expect(exchange.placeCalls[0]?.request).toMatchObject({
+      coin: "BTC",
+      side: "sell",
+      qty: "1",
+      reduceOnly: true,
+    });
+    const row = db.raw
+      .prepare(
+        "SELECT status, close_error, peak_equity_usd FROM copy_tasks WHERE id = 1",
+      )
+      .get() as {
+      status: string;
+      close_error: string | null;
+      peak_equity_usd: string | null;
+    };
+    expect(row).toEqual({
+      status: "stopped",
+      close_error: null,
+      peak_equity_usd: null,
+    });
+  });
+
+  it("keeps closing state and peak when breaker-triggered close fails", async () => {
+    const { db, exchange, lifecycle } = setupLifecycleHarness({
+      maxDrawdownPct: "0.15",
+      peakEquityUsd: "10000",
+      accountEquity: "8400",
+      accountPositions: { BTC: "1" },
+      followed: ["BTC"],
+      placeRejected: true,
+    });
+    const outcome = await lifecycle.reconcile(1, { triggerSource: "timer" });
+    expect(outcome).toMatchObject({ status: "aborted", riskBreaker: true });
+    expect(await waitForStatus(db, "closing")).toBe("closing");
+    // Give the asynchronous stop flow time to finish its retries.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const row = db.raw
+      .prepare(
+        "SELECT status, close_error, peak_equity_usd FROM copy_tasks WHERE id = 1",
+      )
+      .get() as {
+      status: string;
+      close_error: string | null;
+      peak_equity_usd: string | null;
+    };
+    expect(row.status).toBe("closing");
+    expect(row.close_error).toMatch(/Insufficient margin/);
+    expect(row.peak_equity_usd).toBe("10000");
+    expect(exchange.placeCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps peak across pause/resume and resets it on stop and start", async () => {
+    const { db, lifecycle } = setupLifecycleHarness({
+      maxDrawdownPct: "0.15",
+      peakEquityUsd: "10000",
+      accountEquity: "9000",
+    });
+    const peak = () =>
+      (
+        db.raw
+          .prepare("SELECT peak_equity_usd FROM copy_tasks WHERE id = 1")
+          .get() as { peak_equity_usd: string | null }
+      ).peak_equity_usd;
+
+    await lifecycle.pause(1);
+    expect(peak()).toBe("10000");
+    await lifecycle.resume(1);
+    expect(peak()).toBe("10000");
+
+    await lifecycle.stop(1, { closePositions: false });
+    expect(peak()).toBeNull();
+
+    db.raw
+      .prepare("UPDATE copy_tasks SET peak_equity_usd = '12000' WHERE id = 1")
+      .run();
+    await lifecycle.start(1);
+    expect(peak()).toBe("9000");
   });
 });

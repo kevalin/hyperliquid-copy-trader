@@ -56,6 +56,17 @@ export interface TaskRunnerDeps {
   readonly settleTimeoutMs?: number | undefined;
   readonly backoff?: OrderBackoff | undefined;
   readonly priceReference?: PriceReferenceStore | undefined;
+  readonly onBreakerTriggered?:
+    | ((
+        taskId: number,
+        reason: string,
+        details: {
+          readonly peakEquityUsd: string;
+          readonly currentEquityUsd: string;
+          readonly drawdownPct: string;
+        },
+      ) => void | Promise<void>)
+    | undefined;
 }
 
 export interface RunReconcileOptions {
@@ -70,6 +81,7 @@ export interface ReconcileOutcome {
   readonly reason?: string;
   readonly followed?: string[];
   readonly locked?: string[];
+  readonly riskBreaker?: boolean;
 }
 
 interface TaskRow {
@@ -87,6 +99,8 @@ interface TaskRow {
   readonly coin_whitelist: string | null;
   readonly coin_blacklist: string | null;
   readonly max_price_drift_pct: string | null;
+  readonly max_drawdown_pct: string | null;
+  readonly peak_equity_usd: string | null;
   readonly status: string;
   readonly lock_baseline_ts: number | null;
 }
@@ -172,6 +186,7 @@ export class TaskRunner {
   private readonly settleTimeoutMs: number;
   private readonly logs: ExecutionLogWriter;
   private readonly priceReference: PriceReferenceStore | undefined;
+  private readonly onBreakerTriggered: TaskRunnerDeps["onBreakerTriggered"];
   private readonly scheduler: WalletScheduler;
   private activeRound: RoundContext | null = null;
   private chain: Promise<void> = Promise.resolve();
@@ -193,6 +208,7 @@ export class TaskRunner {
     this.settleTimeoutMs = deps.settleTimeoutMs ?? 5_000;
     this.logs = new ExecutionLogWriter(this.db, this.now);
     this.priceReference = deps.priceReference;
+    this.onBreakerTriggered = deps.onBreakerTriggered;
     this.coinSets = new CoinSetManager({ db: this.db, now: this.now });
     this.intents = new OrderIntentManager({
       db: this.db,
@@ -293,6 +309,16 @@ export class TaskRunner {
       return { status: "not_running", submitted: 0 };
     }
     const followerPositions = positionsToMap(account.positions);
+
+    const breakerOutcome = this.evaluateDrawdownBreaker(
+      currentTask,
+      account,
+      options.triggerSource,
+      options.triggeredAt,
+    );
+    if (breakerOutcome) {
+      return breakerOutcome;
+    }
 
     let effectiveRatio: string;
     try {
@@ -1059,6 +1085,107 @@ export class TaskRunner {
     );
   }
 
+  private evaluateDrawdownBreaker(
+    task: TaskRow,
+    account: AccountState,
+    triggerSource: string,
+    triggeredAt: number | undefined,
+  ): ReconcileOutcome | null {
+    if (!task.max_drawdown_pct) {
+      return null;
+    }
+    let threshold: Decimal;
+    try {
+      threshold = new Decimal(task.max_drawdown_pct);
+    } catch {
+      return null;
+    }
+    if (!threshold.isFinite() || !threshold.gt(0)) {
+      return null;
+    }
+    let equity: Decimal;
+    try {
+      equity = new Decimal(account.accountValue);
+    } catch {
+      this.logAbort(task, triggerSource, "equity_unavailable: invalid equity");
+      return { status: "aborted", submitted: 0, reason: "equity_unavailable" };
+    }
+    if (!equity.isFinite() || !equity.gt(0)) {
+      this.logAbort(task, triggerSource, "equity_unavailable: non-positive equity");
+      return { status: "aborted", submitted: 0, reason: "equity_unavailable" };
+    }
+
+    let peak: Decimal | null = null;
+    if (task.peak_equity_usd) {
+      try {
+        const parsed = new Decimal(task.peak_equity_usd);
+        if (parsed.isFinite() && parsed.gt(0)) {
+          peak = parsed;
+        }
+      } catch {
+        peak = null;
+      }
+    }
+    if (peak === null) {
+      peak = equity;
+      this.persistPeakEquity(task.id, peak);
+    } else if (equity.gt(peak)) {
+      peak = equity;
+      this.persistPeakEquity(task.id, peak);
+    }
+
+    const drawdown = peak.minus(equity).div(peak);
+    if (drawdown.lt(threshold)) {
+      return null;
+    }
+    const details = {
+      peakEquityUsd: peak.toString(),
+      currentEquityUsd: equity.toString(),
+      drawdownPct: drawdown.toString(),
+    };
+    this.logs.write({
+      taskId: task.id,
+      walletId: task.wallet_id,
+      walletName: task.wallet_name,
+      triggerSource: "risk_breaker",
+      coin: "*",
+      result: "skipped",
+      reason: "max_drawdown_breaker",
+      latencyMs: computeLatencyMs(triggeredAt ?? this.now(), this.now()),
+      createdAt: this.now(),
+    });
+    try {
+      const result = this.onBreakerTriggered?.(
+        task.id,
+        "max_drawdown_breaker",
+        details,
+      );
+      if (result && typeof result.then === "function") {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // Breaker notification failure must not re-enable trading.
+    }
+    return {
+      status: "aborted",
+      submitted: 0,
+      reason: "max_drawdown_breaker",
+      riskBreaker: true,
+    };
+  }
+
+  private persistPeakEquity(taskId: number, peak: Decimal): void {
+    try {
+      this.db.raw
+        .prepare(
+          "UPDATE copy_tasks SET peak_equity_usd = ? WHERE id = ? AND status = 'running'",
+        )
+        .run(peak.toString(), taskId);
+    } catch {
+      // Peak persistence failure is surfaced on the next round.
+    }
+  }
+
   private loadTask(): TaskRow | null {
     const row = this.db.raw
       .prepare(
@@ -1066,6 +1193,7 @@ export class TaskRunner {
                 t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
                 t.max_slippage, t.sizing_mode, t.max_total_notional_usd,
                 t.coin_whitelist, t.coin_blacklist, t.max_price_drift_pct,
+                t.max_drawdown_pct, t.peak_equity_usd,
                 t.status, t.lock_baseline_ts
          FROM copy_tasks t
          JOIN wallets w ON w.id = t.wallet_id

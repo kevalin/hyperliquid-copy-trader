@@ -21,7 +21,7 @@
 
 ## 5. 回撤熔断与紧急全平
 
-- [ ] 5.1 实现高水位回撤追踪与熔断：`TaskRunner` 保存/更新 `peak_equity_usd`、触发阈值时跳过普通调仓、写 `risk_breaker` 审计日志并回调生命周期异步 `stop(closePositions:true)`；生命周期在 start/stop 清理峰值、pause/resume 保留；单测覆盖初始化、未触发、触发平仓、失败保持 closing
+- [x] 5.1 实现高水位回撤追踪与熔断：`TaskRunner` 保存/更新 `peak_equity_usd`、触发阈值时跳过普通调仓、写 `risk_breaker` 审计日志并回调生命周期异步 `stop(closePositions:true)`；生命周期在 start/stop 清理峰值、pause/resume 保留；单测覆盖初始化、未触发、触发平仓、失败保持 closing
 - [ ] 5.2 实现 `EmergencyService` 与 `POST /api/emergency/kill-all`：并行停止所有 running/paused 任务、失败隔离、返回结果摘要；路由测试覆盖多任务成功/部分失败、无任务、未认证/跨站拒绝
 - [ ] 5.3 控制台新增紧急全停按钮与二次确认、结果提示（错误/成功），并在任务页/顶栏可访问；移动端布局验证
 
