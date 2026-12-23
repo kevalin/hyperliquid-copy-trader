@@ -314,13 +314,23 @@ npm test
 npm run build
 ```
 
-当前自动化结果：**26 个测试文件、177 个用例全部通过**（全离线，使用假交易所、假时钟、内存 SQLite）。覆盖：
+当前自动化结果：**26 个测试文件、177 个用例全部通过**（全离线，使用假交易所、假时钟、内存 SQLite）。
 
-- **计算与规则**：`calculator.test.ts`（比例、向零取整、上限、最小金额与全平豁免、IOC 价格/滑点边界、两步反手、格式化）、`coinSets.test.ts`（锁定快照、基线时间、WS 同步解锁、翻向不解锁、集合维护）。
-- **加密、数据库与日志**：`crypto.test.ts`（AES-GCM 闭环、篡改校验、主密钥权限）、`db.test.ts`（事务 savepoint、部分唯一索引）、`config.test.ts`、`logger.test.ts`（脱敏）。
-- **交易所适配**：`hlAdapter.test.ts`（角色校验、子账户 `vaultAddress`、账户归一化、统一账户）、`orderExecution.test.ts`（回执解析、失败分类、`orderStatus` 查证）、`orderIntents.test.ts`（意图状态机、互斥、恢复）、`rateLimiter.test.ts`、`marketCache.test.ts`、`leaderHub.test.ts`（共享 WS、快照丢弃、心跳与重连）、`latency.test.ts`。
-- **调度与恢复**：`reconcileCoordinator.test.ts`、`walletScheduler.test.ts`（两阶段与快车道）、`orderBackoff.test.ts`、`taskRunner.test.ts`（对账、反手、退避、读取失败安全）、`taskLifecycle.test.ts`、`startup.test.ts`、`runtime.test.ts`（WS 触发、周期对账、重连、生命周期启停订阅）。
-- **HTTP 与安全**：`walletRoutes.test.ts`、`taskRoutes.test.ts`、`dashboardRoutes.test.ts`、`comparisonLogs.test.ts`、`security.test.ts`（认证、限速、Host/Origin、JSON 限制、no-store）、`app.test.ts`（健康检查与受保护静态资源）。
+**需求到测试覆盖清单（单命令 `npm test` 覆盖）**：
+
+| 覆盖项 | 测试文件 | 关键断言 |
+| :--- | :--- | :--- |
+| 计算器 / 跟单规则 | `calculator.test.ts` | 比例目标、向零取整、单币种上限、最小金额与全平豁免、IOC 滑点边界、两步反手拆腿、价格/数量精度 |
+| 加密与主密钥 | `crypto.test.ts` | AES-256-GCM 加解密、随机 IV、篡改检测、主密钥 0600/自检 |
+| Nonce 与限频 | `rateLimiter.test.ts` | 同毫秒并发严格递增 Nonce、按 Signer 隔离、交易优先令牌桶 |
+| 同币种互斥与意图状态机 | `orderIntents.test.ts`、`db.test.ts`、`orderExecution.test.ts` | 活动意图部分唯一索引、`prepared→submitting→acked/uncertain/rejected→settled`、重复 `cloid`/鉴权分类、`orderStatus`/`unknownOid` 查证、默认禁止重放 |
+| 锁定与解锁 | `coinSets.test.ts` | `new_only` 启动快照与基线时间、WS 丢弃 snapshot、历史成交不解锁、`startPosition+signedSize==0` 解锁、翻向不解锁、跟随集合维护 |
+| 调度与并发 | `walletScheduler.test.ts`、`reconcileCoordinator.test.ts` | 200ms 防抖 / 600ms 上限、减仓 Phase A 先行、加仓 Phase B 逐个重算、新减仓快车道丢弃未发加仓 |
+| 退避与失败安全 | `orderBackoff.test.ts`、`taskRunner.test.ts` | 减仓免退避、仅 `api/auth` 退避、读取失败中止不误平、反手两腿与权益仓位确认 |
+| 生命周期与启动恢复 | `taskLifecycle.test.ts`、`startup.test.ts`、`runtime.test.ts` | 启停/暂停/恢复/`closing` 继续平仓与失败保持、启动先恢复意图再对账、WS 触发与 25s 定时/重连 |
+| 交易所适配 | `hlAdapter.test.ts`、`marketCache.test.ts`、`leaderHub.test.ts`、`latency.test.ts` | 角色校验/子账户 `vaultAddress`、统一账户余额、行情缓存与主永续过滤、共享 WS 心跳重连、延迟非负 |
+| HTTP / 看板 / 日志口径 | `walletRoutes.test.ts`、`taskRoutes.test.ts`、`dashboardRoutes.test.ts`、`comparisonLogs.test.ts`、`security.test.ts`、`app.test.ts` | 钱包/任务 CRUD 与 409/400 映射、余额四类口径与统一账户去重、成交排序分页去重、对比并集与锁定行、日志筛选/去噪、认证/限速/CSRF 防护与静态资源 |
+| 配置与日志脱敏 | `config.test.ts`、`logger.test.ts` | 环境变量校验不回显密钥、敏感键/十六进制密钥/Bearer/Basic 脱敏 |
 
 **UI 手工验证（模拟 API + ego-browser）**：在 390×844（DPR 2）与 1280×900 视口验证了钱包新增后 DOM/HTML 不含私钥、任务创建→启动→暂停→恢复→停止并平仓、看板时间筛选与分页、对比锁定行高亮、日志筛选/分页与两腿反手/拒单原因可读；测量了主文本/按钮/卡片对比度（≥ 6.89:1）与移动端无页面级横向溢出。
 
