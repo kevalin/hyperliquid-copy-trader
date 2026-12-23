@@ -145,6 +145,75 @@ describe("HLAdapter role validation", () => {
   });
 });
 
+describe("HLAdapter agent expiry lookup", () => {
+  it("returns null for the owner signing itself without reading agents", async () => {
+    let agentCalls = 0;
+    const info = makeInfo({ role: { role: "user" } });
+    info.extraAgents = async () => {
+      agentCalls += 1;
+      return [];
+    };
+    const adapter = makeAdapter(info);
+    await expect(
+      adapter.getAgentExpiry(MASTER, `0x${MASTER.slice(2).toUpperCase()}`),
+    ).resolves.toBeNull();
+    expect(agentCalls).toBe(0);
+  });
+
+  it("returns the validUntil timestamp for an agent including expired ones", async () => {
+    const adapter = makeAdapter(
+      makeInfo({
+        role: { role: "user" },
+        agents: [
+          { address: KEY_AGENT_ADDRESS.toUpperCase(), name: "api", validUntil: 1_600_000_000_000 },
+        ],
+      }),
+    );
+    await expect(
+      adapter.getAgentExpiry(MASTER, KEY_AGENT_ADDRESS),
+    ).resolves.toBe(1_600_000_000_000);
+  });
+
+  it("resolves subaccount owner agents and returns null for owner or unknown", async () => {
+    const subAdapter = makeAdapter(
+      makeInfo({
+        role: { role: "subAccount", data: { master: MASTER } },
+        agents: [
+          { address: KEY_AGENT_ADDRESS, name: "api", validUntil: 1_800_000_000_000 },
+        ],
+      }),
+    );
+    await expect(subAdapter.getAgentExpiry(SUB, MASTER)).resolves.toBeNull();
+    await expect(
+      subAdapter.getAgentExpiry(SUB, KEY_AGENT_ADDRESS),
+    ).resolves.toBe(1_800_000_000_000);
+    await expect(
+      subAdapter.getAgentExpiry(SUB, AGENT),
+    ).resolves.toBeNull();
+
+    const noExpiry = makeAdapter(
+      makeInfo({
+        role: { role: "user" },
+        agents: [{ address: KEY_AGENT_ADDRESS, name: "permanent" }],
+      }),
+    );
+    await expect(
+      noExpiry.getAgentExpiry(MASTER, KEY_AGENT_ADDRESS),
+    ).resolves.toBeNull();
+  });
+
+  it("rejects unsupported or missing roles", async () => {
+    const missing = makeAdapter(makeInfo({ role: { role: "missing" } }));
+    await expect(
+      missing.getAgentExpiry(MASTER, KEY_AGENT_ADDRESS),
+    ).rejects.toBeInstanceOf(WalletRoleError);
+    const agentAddress = makeAdapter(makeInfo({ role: { role: "agent" } }));
+    await expect(
+      agentAddress.getAgentExpiry(MASTER, KEY_AGENT_ADDRESS),
+    ).rejects.toThrow(/not an API Wallet/);
+  });
+});
+
 describe("HLAdapter account and market data mapping", () => {
   it("maps clearinghouse positions and account summary", async () => {
     const adapter = makeAdapter(

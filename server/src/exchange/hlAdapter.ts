@@ -329,6 +329,56 @@ export class HLAdapter implements ExchangePort {
     return this.resolveWalletRole(address, privateKey);
   }
 
+  async getAgentExpiry(
+    walletAddress: string,
+    signerAddress: string,
+  ): Promise<number | null> {
+    const address = normalizeAddress(walletAddress);
+    const signer = normalizeAddress(signerAddress, "signer address");
+    const rawRole = record(await this.info.userRole({ user: address }));
+    const role = rawRole?.role;
+    if (role === "agent") {
+      throw new WalletRoleError(
+        "Wallet address must be the main account or a subaccount, not an API Wallet",
+      );
+    }
+    if (role === "missing") {
+      throw new WalletRoleError("Wallet account does not exist on this network");
+    }
+    if (role === "vault") {
+      throw new WalletRoleError("Vault accounts are not supported");
+    }
+    if (role !== "user" && role !== "subAccount") {
+      throw new WalletRoleError("Unable to determine wallet role");
+    }
+    let ownerAddress: Address = address;
+    if (role === "subAccount") {
+      const data = record(rawRole?.data);
+      ownerAddress = normalizeAddress(str(data?.master, ""), "master address");
+    }
+    if (signer === ownerAddress) {
+      return null;
+    }
+    const agentsRaw = await this.info.extraAgents({ user: ownerAddress });
+    const match = array(agentsRaw)
+      .map((entry) => record(entry))
+      .find((agent) => {
+        if (!agent) {
+          return false;
+        }
+        return str(agent.address, "").toLowerCase() === signer;
+      });
+    if (!match) {
+      return null;
+    }
+    const rawValidUntil = match.validUntil;
+    if (rawValidUntil === null || rawValidUntil === undefined) {
+      return null;
+    }
+    const validUntil = num(rawValidUntil, NaN);
+    return Number.isFinite(validUntil) ? validUntil : null;
+  }
+
   async metaAndAssetCtxs(): Promise<unknown> {
     return this.info.metaAndAssetCtxs();
   }

@@ -144,6 +144,10 @@ export interface ExchangePort {
     address: string,
     privateKey: string,
   ): Promise<WalletRoleResult>;
+  getAgentExpiry?(
+    walletAddress: string,
+    signerAddress: string,
+  ): Promise<number | null>;
   getLeaderPositions(leaderAddress: string): Promise<LeaderPositionSnapshot>;
   getAccountState(address: string): Promise<AccountState>;
   getUserAbstraction(address: string): Promise<UserAbstraction>;
