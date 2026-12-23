@@ -7,6 +7,7 @@ import type {
   TaskStateEvent,
 } from "../src/engine/taskLifecycle.js";
 import type { WebSocketLike } from "../src/exchange/leaderHub.js";
+import type { AlertNotifier, AlertEvent } from "../src/alerts/alertNotifier.js";
 
 const T0 = 1_700_000_000_000;
 const LEADER_A = "0x1111111111111111111111111111111111111111";
@@ -98,7 +99,12 @@ describe("CopyRuntime", () => {
     return Number(result.lastInsertRowid);
   }
 
-  function createRuntime(options: { readonly hubOptions?: Record<string, unknown> } = {}) {
+  function createRuntime(options: {
+    readonly hubOptions?: Record<string, unknown>;
+    readonly alerts?: AlertNotifier;
+    readonly stallThresholdMs?: number;
+    readonly wsOutageAlertMs?: number;
+  } = {}) {
     const fakeLifecycle = {
       setTaskStateListener: (
         next: ((event: TaskStateEvent) => void | Promise<void>) | undefined,
@@ -118,6 +124,9 @@ describe("CopyRuntime", () => {
       db,
       lifecycle: fakeLifecycle,
       now: () => Date.now(),
+      alerts: options.alerts,
+      stallThresholdMs: options.stallThresholdMs,
+      wsOutageAlertMs: options.wsOutageAlertMs,
       hubOptions: {
         url: "wss://example.test/ws",
         createSocket: () => {
@@ -289,6 +298,89 @@ describe("CopyRuntime", () => {
     });
     await vi.advanceTimersByTimeAsync(100);
     expect(runs).toEqual([]);
+  });
+
+  it("alerts on wall-clock stall, forces reconnect and reconciles all tasks", async () => {
+    const events: AlertEvent[] = [];
+    const alerts = {
+      async notify(event: AlertEvent) {
+        events.push(event);
+      },
+    } as unknown as AlertNotifier;
+    const taskA = insertTask(1, LEADER_A, "running");
+    runtime = createRuntime({ alerts });
+    await runtime.start();
+    sockets[0]?.open();
+
+    vi.setSystemTime(T0 + 46_000);
+    runtime.periodicTick();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        key: "SYSTEM_STALL",
+        severity: "error",
+        details: expect.objectContaining({
+          gapMs: 46_000,
+          thresholdMs: 45_000,
+          previousTickAt: T0,
+          activeTasks: 1,
+        }),
+      }),
+    );
+    expect(sockets[0]?.readyState).toBe(3);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets).toHaveLength(2);
+    expect(runs).toContainEqual({
+      triggerSource: "timer",
+      triggeredAt: T0 + 46_000,
+    });
+    expect(taskA).toBe(1);
+  });
+
+  it("alerts once when WS stays disconnected past 60s and resets after reconnect", async () => {
+    const events: AlertEvent[] = [];
+    const alerts = {
+      async notify(event: AlertEvent) {
+        events.push(event);
+      },
+    } as unknown as AlertNotifier;
+    insertTask(1, LEADER_A, "running");
+    runtime = createRuntime({ alerts, stallThresholdMs: 10_000_000 });
+    await runtime.start();
+    sockets[0]?.open();
+    sockets[0]?.close();
+    const wsAlerts = () =>
+      events.filter((event) => event.key === "WS_DISCONNECTED");
+
+    vi.setSystemTime(T0 + 25_000);
+    runtime.periodicTick();
+    vi.setSystemTime(T0 + 85_000);
+    runtime.periodicTick();
+    expect(wsAlerts()).toHaveLength(0);
+
+    vi.setSystemTime(T0 + 85_001);
+    runtime.periodicTick();
+    expect(wsAlerts()).toHaveLength(1);
+    expect(wsAlerts()[0]).toMatchObject({
+      key: "WS_DISCONNECTED",
+      severity: "error",
+      details: {
+        disconnectedSince: T0 + 25_000,
+        durationMs: 60_001,
+        thresholdMs: 60_000,
+        activeTasks: 1,
+      },
+    });
+
+    vi.setSystemTime(T0 + 200_000);
+    runtime.periodicTick();
+    expect(wsAlerts()).toHaveLength(1);
+
+    runtime.handleReconnect([LEADER_A]);
+    vi.setSystemTime(T0 + 200_001);
+    runtime.periodicTick();
+    vi.setSystemTime(T0 + 260_002);
+    runtime.periodicTick();
+    expect(wsAlerts()).toHaveLength(2);
   });
 
   it("skips subscription failures without throwing and closes resources on shutdown", async () => {

@@ -234,6 +234,22 @@ describe("LeaderDataHub", () => {
     expect(hub.getLatestFill(LEADER_B, "ETH")).toBeNull();
   });
 
+  it("exposes connection state and forceReconnect closes the socket", () => {
+    const { hub, sockets } = setup();
+    hub.subscribe(LEADER_A, () => undefined);
+    expect(hub.isConnected).toBe(false);
+    sockets[0]?.open();
+    expect(hub.isConnected).toBe(true);
+    hub.forceReconnect();
+    expect(hub.isConnected).toBe(false);
+    expect(sockets[0]?.readyState).toBe(3);
+    vi.advanceTimersByTime(500);
+    expect(sockets).toHaveLength(2);
+    expect(hub.isConnected).toBe(false);
+    sockets[1]?.open();
+    expect(hub.isConnected).toBe(true);
+  });
+
   it("enforces the maximum number of subscribed leader addresses", () => {
     const { hub } = setup({ maxLeaders: 1 });
     hub.subscribe(LEADER_A, () => undefined);

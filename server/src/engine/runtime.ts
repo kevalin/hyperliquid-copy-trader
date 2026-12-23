@@ -1,3 +1,4 @@
+import type { AlertEvent, AlertNotifier } from "../alerts/alertNotifier.js";
 import type { AppDatabase } from "../db/index.js";
 import {
   LeaderDataHub,
@@ -11,6 +12,7 @@ import {
   type ReconcileDirty,
 } from "./reconcileCoordinator.js";
 import type { TaskLifecycleService } from "./taskLifecycle.js";
+import { AlertNotifier as DefaultAlertNotifier } from "../alerts/alertNotifier.js";
 import {
   PriceReferenceStore,
 } from "./priceReferenceStore.js";
@@ -34,6 +36,9 @@ export interface CopyRuntimeOptions {
   readonly enablePeriodicTimer?: boolean | undefined;
   readonly log?: RuntimeLog | undefined;
   readonly priceReference?: PriceReferenceStore | undefined;
+  readonly alerts?: AlertNotifier | undefined;
+  readonly stallThresholdMs?: number | undefined;
+  readonly wsOutageAlertMs?: number | undefined;
 }
 
 interface ActiveTask {
@@ -62,10 +67,16 @@ export class CopyRuntime {
   private readonly periodicIntervalMs: number;
   private readonly enablePeriodicTimer: boolean;
   private readonly log: RuntimeLog;
+  private readonly alerts: AlertNotifier;
+  private readonly stallThresholdMs: number;
+  private readonly wsOutageAlertMs: number;
   private readonly priceStore: PriceReferenceStore;
   private readonly hub: LeaderDataHub;
   private readonly active = new Map<number, ActiveTask>();
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
+  private lastTickAt: number | null = null;
+  private wsDisconnectedSince: number | null = null;
+  private wsOutageAlerted = false;
   private started = false;
 
   constructor(options: CopyRuntimeOptions) {
@@ -77,6 +88,9 @@ export class CopyRuntime {
     this.periodicIntervalMs = options.periodicIntervalMs ?? 25_000;
     this.enablePeriodicTimer = options.enablePeriodicTimer ?? true;
     this.log = options.log ?? (() => undefined);
+    this.alerts = options.alerts ?? new DefaultAlertNotifier();
+    this.stallThresholdMs = options.stallThresholdMs ?? 45_000;
+    this.wsOutageAlertMs = options.wsOutageAlertMs ?? 60_000;
     this.priceStore =
       options.priceReference ??
       (options.lifecycle as unknown as { priceReference?: PriceReferenceStore })
@@ -110,6 +124,9 @@ export class CopyRuntime {
       return;
     }
     this.started = true;
+    this.lastTickAt = this.now();
+    this.wsDisconnectedSince = null;
+    this.wsOutageAlerted = false;
     const rows = this.db.raw
       .prepare(
         "SELECT id FROM copy_tasks WHERE status = 'running' ORDER BY id",
@@ -140,17 +157,88 @@ export class CopyRuntime {
     this.hub.close();
     this.lifecycle.setTaskStateListener(undefined);
     this.started = false;
+    this.lastTickAt = null;
+    this.wsDisconnectedSince = null;
+    this.wsOutageAlerted = false;
     this.log("info", "copy runtime stopped");
   }
 
   /** Triggers a safety reconciliation for every active task. */
   periodicTick(): void {
     const timestamp = this.now();
+    const previousTickAt = this.lastTickAt;
+    this.lastTickAt = timestamp;
+    if (previousTickAt !== null) {
+      const gapMs = timestamp - previousTickAt;
+      if (gapMs > this.stallThresholdMs) {
+        this.emitAlert({
+          key: "SYSTEM_STALL",
+          severity: "error",
+          title: "周期循环墙钟卡顿",
+          message: `周期循环实际间隔 ${Math.round(gapMs / 1000)} 秒，超过阈值 ${Math.round(this.stallThresholdMs / 1000)} 秒；已强制重连行情并对全部活跃任务补漏对账`,
+          details: {
+            gapMs,
+            thresholdMs: this.stallThresholdMs,
+            previousTickAt,
+            now: timestamp,
+            activeTasks: this.active.size,
+          },
+        });
+        this.hub.forceReconnect();
+        this.wsDisconnectedSince = null;
+        this.wsOutageAlerted = false;
+      }
+    }
     for (const task of this.active.values()) {
       task.coordinator.markDirty("__timer__", {
         source: "timer",
         triggeredAt: timestamp,
       });
+    }
+    this.monitorWsOutage(timestamp);
+  }
+
+  private monitorWsOutage(now: number): void {
+    if (this.active.size === 0) {
+      this.wsDisconnectedSince = null;
+      this.wsOutageAlerted = false;
+      return;
+    }
+    if (this.hub.isConnected) {
+      this.wsDisconnectedSince = null;
+      this.wsOutageAlerted = false;
+      return;
+    }
+    if (this.wsDisconnectedSince === null) {
+      this.wsDisconnectedSince = now;
+      return;
+    }
+    const durationMs = now - this.wsDisconnectedSince;
+    if (!this.wsOutageAlerted && durationMs > this.wsOutageAlertMs) {
+      this.wsOutageAlerted = true;
+      this.emitAlert({
+        key: "WS_DISCONNECTED",
+        severity: "error",
+        title: "Leader 行情 WebSocket 断连",
+        message: `Leader 行情连接已断开 ${Math.round(durationMs / 1000)} 秒，超过阈值 ${Math.round(this.wsOutageAlertMs / 1000)} 秒`,
+        details: {
+          disconnectedSince: this.wsDisconnectedSince,
+          durationMs,
+          thresholdMs: this.wsOutageAlertMs,
+          activeTasks: this.active.size,
+        },
+      });
+    }
+  }
+
+  private emitAlert(event: AlertEvent): void {
+    try {
+      const result = this.alerts.notify(event);
+      if (result && typeof result.then === "function") {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // Alert failures must never block runtime monitoring or trading.
     }
   }
 
@@ -264,6 +352,8 @@ export class CopyRuntime {
 
   /** On WebSocket reconnect, reconcile active tasks sharing reconnected leaders. */
   handleReconnect(leaderAddresses: string[]): void {
+    this.wsDisconnectedSince = null;
+    this.wsOutageAlerted = false;
     const reconnected = new Set(leaderAddresses.map((value) => value.toLowerCase()));
     const timestamp = this.now();
     for (const task of this.active.values()) {

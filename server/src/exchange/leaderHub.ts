@@ -149,6 +149,10 @@ export class LeaderDataHub {
     return [...this.listeners.keys()];
   }
 
+  get isConnected(): boolean {
+    return !this.closed && this.socket !== null && this.socket.readyState === 1;
+  }
+
   /** Latest parsed fill price reference for a leader and coin. */
   getLatestFill(leaderAddress: string, coin: string): LeaderFill | null {
     const key = `${normalizeLeader(leaderAddress)}|${coin.trim().toUpperCase()}`;
@@ -314,7 +318,8 @@ export class LeaderDataHub {
     }, this.reconnectDelayMs);
   }
 
-  private forceReconnect(): void {
+  /** Closes the current socket and schedules a reconnect with catch-up. */
+  forceReconnect(): void {
     const socket = this.socket;
     this.socket = null;
     this.stopHeartbeat();
