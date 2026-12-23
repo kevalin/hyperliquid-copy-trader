@@ -49,6 +49,12 @@ export interface TaskStateSnapshot {
   readonly updatedAt: number;
 }
 
+export interface TaskStateEvent {
+  readonly taskId: number;
+  readonly status: TaskStatus;
+  readonly previousStatus: TaskStatus;
+}
+
 export interface TaskLifecycleDeps {
   readonly db: AppDatabase;
   readonly exchange: ExchangePort;
@@ -108,6 +114,9 @@ export class TaskLifecycleService {
   private readonly logs: ExecutionLogWriter;
   private readonly runners = new Map<number, TaskRunner>();
   private readonly tails = new Map<number, Promise<void>>();
+  private stateListener:
+    | ((event: TaskStateEvent) => void | Promise<void>)
+    | undefined;
 
   constructor(deps: TaskLifecycleDeps) {
     this.db = deps.db;
@@ -154,6 +163,12 @@ export class TaskLifecycleService {
       runner.close();
       this.runners.delete(taskId);
     }
+  }
+
+  setTaskStateListener(
+    listener: ((event: TaskStateEvent) => void | Promise<void>) | undefined,
+  ): void {
+    this.stateListener = listener;
   }
 
   async start(taskId: number): Promise<TaskStateSnapshot> {
@@ -209,6 +224,7 @@ export class TaskLifecycleService {
       });
 
       runner.resume();
+      await this.notifyState(taskId, "running", "stopped");
       await runner.runReconcile({ triggerSource: "startup" });
       return this.snapshot(taskId);
     });
@@ -233,6 +249,7 @@ export class TaskLifecycleService {
         )
         .run(timestamp, taskId);
       runner.pause();
+      await this.notifyState(taskId, "paused", "running");
       return this.snapshot(taskId);
     });
   }
@@ -256,6 +273,7 @@ export class TaskLifecycleService {
         .run(timestamp, taskId);
       const runner = this.getRunner(taskId);
       runner.resume();
+      await this.notifyState(taskId, "running", "paused");
       await runner.runReconcile({ triggerSource: "resume" });
       return this.snapshot(taskId);
     });
@@ -285,6 +303,7 @@ export class TaskLifecycleService {
           .run(timestamp, taskId);
         runner.pause();
         await runner.waitForIdle();
+        await this.notifyState(taskId, "stopped", task.status);
         return this.snapshot(taskId);
       }
 
@@ -297,6 +316,7 @@ export class TaskLifecycleService {
         .run(timestamp, taskId);
       runner.pause();
       await runner.waitForIdle();
+      await this.notifyState(taskId, "closing", task.status);
       return this.runClosingFlow(taskId, runner);
     });
   }
@@ -415,10 +435,26 @@ export class TaskLifecycleService {
           )
           .run(timestamp, taskId);
       });
+      await this.notifyState(taskId, "stopped", "closing");
       return this.snapshot(taskId);
     } catch (error) {
       this.setCloseError(taskId, safeError(error));
       return this.snapshot(taskId);
+    }
+  }
+
+  private async notifyState(
+    taskId: number,
+    status: TaskStatus,
+    previousStatus: TaskStatus,
+  ): Promise<void> {
+    if (!this.stateListener) {
+      return;
+    }
+    try {
+      await this.stateListener({ taskId, status, previousStatus });
+    } catch {
+      // Listener failure must never roll back a committed state transition.
     }
   }
 

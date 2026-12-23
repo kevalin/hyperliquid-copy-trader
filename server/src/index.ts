@@ -6,6 +6,7 @@ import { createAppContext } from "./context.js";
 import { initializeMasterKey } from "./crypto.js";
 import { AppDatabase } from "./db/index.js";
 import { StartupService } from "./engine/startup.js";
+import { CopyRuntime } from "./engine/runtime.js";
 import { createHlAdapter } from "./exchange/hlAdapter.js";
 import { MarketCache } from "./exchange/marketCache.js";
 import { NonceManager } from "./exchange/nonceManager.js";
@@ -39,6 +40,21 @@ try {
     db,
     lifecycle: context.lifecycle,
   });
+  const runtime = new CopyRuntime({
+    db,
+    lifecycle: context.lifecycle,
+    hubOptions: { network: config.hlNetwork },
+    log: (level, message, context) => {
+      const payload = context ?? {};
+      if (level === "error") {
+        logger.error(payload, message);
+      } else if (level === "warn") {
+        logger.warn(payload, message);
+      } else {
+        logger.info(payload, message);
+      }
+    },
+  });
   const report = await startup.run();
   logger.info(
     {
@@ -50,6 +66,7 @@ try {
     },
     "startup orchestration completed",
   );
+  await runtime.start();
 
   const app = buildApp({
     context,
@@ -59,6 +76,7 @@ try {
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     logger.info({ signal }, "server shutting down");
+    await runtime.shutdown();
     await app.close();
     context.lifecycle.shutdown();
     db.close();
