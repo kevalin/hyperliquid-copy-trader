@@ -164,6 +164,7 @@ describe("CopyRuntime", () => {
             coin: "BTC",
             side: "A",
             sz: "0.1",
+            px: "50000",
             startPosition: "0",
             time: T0 + 100,
             oid: 1,
@@ -172,6 +173,7 @@ describe("CopyRuntime", () => {
             coin: "ETH",
             side: "B",
             sz: "1",
+            px: "3000",
             startPosition: "1",
             time: T0 + 80,
             oid: 2,
@@ -180,6 +182,7 @@ describe("CopyRuntime", () => {
             coin: "BTC",
             side: "B",
             sz: "0.05",
+            px: "50010",
             startPosition: "0.1",
             time: T0 + 40,
             oid: 3,
@@ -194,6 +197,12 @@ describe("CopyRuntime", () => {
     expect(runs).toEqual([
       { triggerSource: "ws_fill", triggeredAt: T0 + 40 },
     ]);
+    expect(runtime.priceReference.get(LEADER_A, "BTC")).toEqual({
+      price: "50010",
+      side: "buy",
+      time: T0 + 40,
+    });
+    expect(runtime.priceReference.getPrice(LEADER_A, "ETH")).toBe("3000");
   });
 
   it("ignores non-main coins and reconciles active tasks periodically or after reconnect", async () => {

@@ -11,6 +11,9 @@ import {
   type ReconcileDirty,
 } from "./reconcileCoordinator.js";
 import type { TaskLifecycleService } from "./taskLifecycle.js";
+import {
+  PriceReferenceStore,
+} from "./priceReferenceStore.js";
 
 export type RuntimeLogLevel = "info" | "warn" | "error";
 
@@ -30,6 +33,7 @@ export interface CopyRuntimeOptions {
   readonly periodicIntervalMs?: number | undefined;
   readonly enablePeriodicTimer?: boolean | undefined;
   readonly log?: RuntimeLog | undefined;
+  readonly priceReference?: PriceReferenceStore | undefined;
 }
 
 interface ActiveTask {
@@ -58,6 +62,7 @@ export class CopyRuntime {
   private readonly periodicIntervalMs: number;
   private readonly enablePeriodicTimer: boolean;
   private readonly log: RuntimeLog;
+  private readonly priceStore: PriceReferenceStore;
   private readonly hub: LeaderDataHub;
   private readonly active = new Map<number, ActiveTask>();
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
@@ -72,6 +77,11 @@ export class CopyRuntime {
     this.periodicIntervalMs = options.periodicIntervalMs ?? 25_000;
     this.enablePeriodicTimer = options.enablePeriodicTimer ?? true;
     this.log = options.log ?? (() => undefined);
+    this.priceStore =
+      options.priceReference ??
+      (options.lifecycle as unknown as { priceReference?: PriceReferenceStore })
+        .priceReference ??
+      new PriceReferenceStore({ now: this.now });
     this.hub = new LeaderDataHub({
       ...options.hubOptions,
       onReconnect: (leaders) => {
@@ -89,6 +99,10 @@ export class CopyRuntime {
 
   get activeTaskIds(): number[] {
     return [...this.active.keys()];
+  }
+
+  get priceReference(): PriceReferenceStore {
+    return this.priceStore;
   }
 
   async start(): Promise<void> {
@@ -196,6 +210,14 @@ export class CopyRuntime {
       for (const fill of event.fills) {
         if (!isMainPerpCoin(fill.coin)) {
           continue;
+        }
+        if (fill.px) {
+          this.priceStore.recordFill(event.leaderAddress, {
+            coin: fill.coin,
+            side: fill.side,
+            px: fill.px,
+            time: fill.time,
+          });
         }
         coordinator.markDirty(fill.coin, {
           source: "ws_fill",

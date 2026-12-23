@@ -11,6 +11,7 @@ export interface LeaderFill {
   readonly coin: string;
   readonly side: "buy" | "sell";
   readonly sz: string;
+  readonly px?: string;
   readonly startPosition: string;
   readonly time: number;
   readonly oid: number | null;
@@ -121,6 +122,7 @@ export class LeaderDataHub {
   private readonly maxLeaders: number;
   private readonly now: () => number;
   private readonly onReconnect: ((leaderAddresses: string[]) => void) | undefined;
+  private readonly latestFills = new Map<string, LeaderFill>();
   private readonly listeners = new Map<string, Set<LeaderFillListener>>();
   private socket: WebSocketLike | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -145,6 +147,16 @@ export class LeaderDataHub {
 
   get subscribedLeaders(): string[] {
     return [...this.listeners.keys()];
+  }
+
+  /** Latest parsed fill price reference for a leader and coin. */
+  getLatestFill(leaderAddress: string, coin: string): LeaderFill | null {
+    const key = `${normalizeLeader(leaderAddress)}|${coin.trim().toUpperCase()}`;
+    return this.latestFills.get(key) ?? null;
+  }
+
+  getLatestFillPrice(leaderAddress: string, coin: string): string | null {
+    return this.getLatestFill(leaderAddress, coin)?.px ?? null;
   }
 
   subscribe(leaderAddress: string, listener: LeaderFillListener): void {
@@ -188,6 +200,7 @@ export class LeaderDataHub {
     this.closed = true;
     this.clearTimers();
     this.listeners.clear();
+    this.latestFills.clear();
     const socket = this.socket;
     this.socket = null;
     if (socket) {
@@ -386,6 +399,7 @@ export class LeaderDataHub {
           coin: str(fill.coin),
           side: mapSide(fill.side),
           sz: str(fill.sz),
+          px: str(fill.px),
           startPosition: str(fill.startPosition, "0"),
           time: num(fill.time),
           oid: fill.oid === undefined ? null : num(fill.oid),
@@ -397,6 +411,14 @@ export class LeaderDataHub {
       .filter((fill) => fill.coin !== "");
     if (fills.length === 0) {
       return;
+    }
+    for (const fill of fills) {
+      if (fill.px && fill.coin) {
+        this.latestFills.set(
+          `${user}|${fill.coin.trim().toUpperCase()}`,
+          fill,
+        );
+      }
     }
     const eventData: LeaderFillEvent = { leaderAddress: user, fills };
     for (const listener of set) {

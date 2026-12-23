@@ -194,6 +194,46 @@ describe("LeaderDataHub", () => {
     });
   });
 
+  it("parses fill prices and exposes the latest fill per leader and coin", () => {
+    const { hub, sockets } = setup();
+    const events: LeaderFillEvent[] = [];
+    hub.subscribe(LEADER_A, (event) => events.push(event));
+    sockets[0]?.open();
+    sockets[0]?.fillMessage({
+      channel: "userFills",
+      data: {
+        user: LEADER_A,
+        fills: [
+          {
+            coin: "ETH",
+            side: "B",
+            sz: "1.5",
+            px: "3000.25",
+            startPosition: "0",
+            time: 10,
+            oid: 1,
+          },
+        ],
+      },
+    });
+    expect(events[0]?.fills[0]).toMatchObject({
+      coin: "ETH",
+      side: "buy",
+      sz: "1.5",
+      px: "3000.25",
+      time: 10,
+    });
+    expect(hub.getLatestFill(LEADER_A, "ETH")).toMatchObject({
+      coin: "ETH",
+      px: "3000.25",
+      side: "buy",
+      time: 10,
+    });
+    expect(hub.getLatestFillPrice(LEADER_A, "eth")).toBe("3000.25");
+    expect(hub.getLatestFill(LEADER_A, "BTC")).toBeNull();
+    expect(hub.getLatestFill(LEADER_B, "ETH")).toBeNull();
+  });
+
   it("enforces the maximum number of subscribed leader addresses", () => {
     const { hub } = setup({ maxLeaders: 1 });
     hub.subscribe(LEADER_A, () => undefined);

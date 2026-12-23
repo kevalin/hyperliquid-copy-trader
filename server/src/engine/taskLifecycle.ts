@@ -21,6 +21,7 @@ import {
   type MarketDataSource,
 } from "./taskRunner.js";
 import type { OrderBackoff } from "./orderBackoff.js";
+import { PriceReferenceStore } from "./priceReferenceStore.js";
 
 export type TaskStatus = "stopped" | "running" | "paused" | "closing";
 
@@ -66,6 +67,7 @@ export interface TaskLifecycleDeps {
   readonly settleTimeoutMs?: number | undefined;
   readonly retryDelayMs?: number | undefined;
   readonly backoff?: OrderBackoff | undefined;
+  readonly priceReference?: PriceReferenceStore | undefined;
 }
 
 interface TaskRow {
@@ -111,6 +113,7 @@ export class TaskLifecycleService {
   private readonly settleTimeoutMs: number;
   private readonly retryDelayMs: number;
   private readonly backoff: OrderBackoff | undefined;
+  private readonly priceReferenceStore: PriceReferenceStore;
   private readonly logs: ExecutionLogWriter;
   private readonly runners = new Map<number, TaskRunner>();
   private readonly tails = new Map<number, Promise<void>>();
@@ -134,7 +137,13 @@ export class TaskLifecycleService {
     this.settleTimeoutMs = deps.settleTimeoutMs ?? 5_000;
     this.retryDelayMs = deps.retryDelayMs ?? 500;
     this.backoff = deps.backoff;
+    this.priceReferenceStore = deps.priceReference ?? new PriceReferenceStore();
     this.logs = new ExecutionLogWriter(this.db, this.now);
+  }
+
+  /** Shared latest leader fill prices used by TaskRunner anti-chase checks. */
+  get priceReference(): PriceReferenceStore {
+    return this.priceReferenceStore;
   }
 
   getRunner(taskId: number): TaskRunner {
@@ -150,6 +159,7 @@ export class TaskLifecycleService {
         sleep: this.sleep,
         settlePollMs: this.settlePollMs,
         settleTimeoutMs: this.settleTimeoutMs,
+        priceReference: this.priceReferenceStore,
         ...(this.backoff ? { backoff: this.backoff } : {}),
       });
       this.runners.set(taskId, runner);

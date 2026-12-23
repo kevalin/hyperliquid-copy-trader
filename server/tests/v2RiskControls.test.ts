@@ -6,6 +6,7 @@ import {
   TaskRunner,
   type MarketDataSource,
 } from "../src/engine/taskRunner.js";
+import { PriceReferenceStore } from "../src/engine/priceReferenceStore.js";
 import type {
   AccountState,
   Address,
@@ -214,6 +215,7 @@ export interface HarnessOptions {
     readonly positionValues?: Record<string, string>;
   };
   readonly markets?: Record<string, { markPx?: string; midPx?: string }>;
+  readonly priceReference?: PriceReferenceStore;
 }
 
 const databases: AppDatabase[] = [];
@@ -292,6 +294,7 @@ export function setupRiskHarness(options: HarnessOptions = {}) {
     sleep: async () => undefined,
     settlePollMs: 1,
     settleTimeoutMs: 30,
+    priceReference: options.priceReference,
   });
   return { db, exchange, market, runner };
 }
@@ -447,5 +450,116 @@ describe("V2 total notional cap", () => {
         .prepare("SELECT reason FROM execution_logs WHERE coin = 'ETH'")
         .all(),
     ).toContainEqual({ reason: "max_total_notional_unknown" });
+  });
+});
+
+describe("V2 anti-chase price drift guard", () => {
+  it("stores normalized reference prices and rejects invalid values", () => {
+    const store = new PriceReferenceStore({ now: () => T0 });
+    expect(store.record(LEADER, "eth", "100.50", { side: "buy", time: T0 })).toBe(true);
+    expect(store.get(LEADER.toUpperCase().replace("0X", "0x"), "ETH")).toEqual({
+      price: "100.5",
+      side: "buy",
+      time: T0,
+    });
+    expect(store.getPrice(LEADER, "ETH")).toBe("100.5");
+    expect(store.record(LEADER, "ETH", "0")).toBe(false);
+    expect(store.record(LEADER, "ETH", "not-a-price")).toBe(false);
+    expect(store.getPrice(LEADER, "ETH")).toBe("100.5");
+    expect(store.size).toBe(1);
+    store.clear();
+    expect(store.getPrice(LEADER, "ETH")).toBeNull();
+  });
+
+  it("blocks an adverse buy above the threshold and allows the exact boundary", async () => {
+    const store = new PriceReferenceStore();
+    store.record(LEADER, "ETH", "100", { side: "buy", time: T0 });
+    const blocked = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: { positions: { ETH: "1" } },
+      markets: { ETH: { markPx: "102", midPx: "102" } },
+      priceReference: store,
+    });
+    const result = await blocked.runner.runReconcile({ triggerSource: "ws_fill" });
+    expect(result).toMatchObject({ status: "completed", submitted: 0 });
+    expect(blocked.exchange.placeCalls).toHaveLength(0);
+    expect(
+      blocked.db.raw
+        .prepare("SELECT coin, reason FROM execution_logs ORDER BY id DESC LIMIT 1")
+        .get(),
+    ).toEqual({ coin: "ETH", reason: "price_drift_exceeded" });
+
+    const boundary = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: { positions: { ETH: "1" } },
+      markets: { ETH: { markPx: "101", midPx: "101" } },
+      priceReference: store,
+    });
+    const allowed = await boundary.runner.runReconcile({ triggerSource: "ws_fill" });
+    expect(allowed).toMatchObject({ status: "completed", submitted: 1 });
+    expect(boundary.exchange.placeCalls[0]?.request).toMatchObject({
+      coin: "ETH",
+      side: "buy",
+    });
+  });
+
+  it("blocks an adverse sell and exempts reductions", async () => {
+    const store = new PriceReferenceStore();
+    store.record(LEADER, "ETH", "100", { side: "sell", time: T0 });
+    const blocked = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: { positions: { ETH: "-1" } },
+      markets: { ETH: { markPx: "98", midPx: "98" } },
+      priceReference: store,
+    });
+    const result = await blocked.runner.runReconcile({ triggerSource: "ws_fill" });
+    expect(result).toMatchObject({ status: "completed", submitted: 0 });
+    expect(
+      blocked.db.raw
+        .prepare("SELECT reason FROM execution_logs ORDER BY id DESC LIMIT 1")
+        .get(),
+    ).toEqual({ reason: "price_drift_exceeded" });
+
+    const reduction = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: { positions: { ETH: "1" } },
+      account: { positions: { ETH: "2" } },
+      markets: { ETH: { markPx: "80", midPx: "80" } },
+      priceReference: store,
+    });
+    const reduced = await reduction.runner.runReconcile({ triggerSource: "ws_fill" });
+    expect(reduced).toMatchObject({ status: "completed", submitted: 1 });
+    expect(reduction.exchange.placeCalls[0]?.request).toMatchObject({
+      coin: "ETH",
+      side: "sell",
+      qty: "1",
+      reduceOnly: true,
+    });
+  });
+
+  it("falls back to leader entry price and allows trading with no reference", async () => {
+    const fallback = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: {
+        positions: { ETH: "1" },
+        entryPrices: { ETH: "100" },
+      },
+      markets: { ETH: { markPx: "105", midPx: "105" } },
+    });
+    const blocked = await fallback.runner.runReconcile({ triggerSource: "timer" });
+    expect(blocked).toMatchObject({ status: "completed", submitted: 0 });
+    expect(
+      fallback.db.raw
+        .prepare("SELECT reason FROM execution_logs ORDER BY id DESC LIMIT 1")
+        .get(),
+    ).toEqual({ reason: "price_drift_exceeded" });
+
+    const noReference = setupRiskHarness({
+      maxPriceDriftPct: "0.01",
+      leader: { positions: { ETH: "1" } },
+      markets: { ETH: { markPx: "150", midPx: "150" } },
+    });
+    const allowed = await noReference.runner.runReconcile({ triggerSource: "timer" });
+    expect(allowed).toMatchObject({ status: "completed", submitted: 1 });
   });
 });

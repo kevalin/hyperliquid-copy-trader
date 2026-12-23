@@ -34,6 +34,7 @@ import {
   isReductionLeg,
   type SchedulerLeg,
 } from "./walletScheduler.js";
+import type { PriceReferenceStore } from "./priceReferenceStore.js";
 
 export interface MarketDataSource {
   getMarketContext(coin: string): Promise<{
@@ -54,6 +55,7 @@ export interface TaskRunnerDeps {
   readonly settlePollMs?: number | undefined;
   readonly settleTimeoutMs?: number | undefined;
   readonly backoff?: OrderBackoff | undefined;
+  readonly priceReference?: PriceReferenceStore | undefined;
 }
 
 export interface RunReconcileOptions {
@@ -84,6 +86,7 @@ interface TaskRow {
   readonly max_total_notional_usd: string | null;
   readonly coin_whitelist: string | null;
   readonly coin_blacklist: string | null;
+  readonly max_price_drift_pct: string | null;
   readonly status: string;
   readonly lock_baseline_ts: number | null;
 }
@@ -168,6 +171,7 @@ export class TaskRunner {
   private readonly settlePollMs: number;
   private readonly settleTimeoutMs: number;
   private readonly logs: ExecutionLogWriter;
+  private readonly priceReference: PriceReferenceStore | undefined;
   private readonly scheduler: WalletScheduler;
   private activeRound: RoundContext | null = null;
   private chain: Promise<void> = Promise.resolve();
@@ -188,6 +192,7 @@ export class TaskRunner {
     this.settlePollMs = deps.settlePollMs ?? 150;
     this.settleTimeoutMs = deps.settleTimeoutMs ?? 5_000;
     this.logs = new ExecutionLogWriter(this.db, this.now);
+    this.priceReference = deps.priceReference;
     this.coinSets = new CoinSetManager({ db: this.db, now: this.now });
     this.intents = new OrderIntentManager({
       db: this.db,
@@ -613,6 +618,17 @@ export class TaskRunner {
         this.logSkipLeg(round, leg, "backoff_active");
         return;
       }
+      if (
+        leg.kind === "open" ||
+        leg.kind === "add" ||
+        leg.kind === "flip_open"
+      ) {
+        const driftReason = await this.checkPriceDrift(round, task, leg);
+        if (driftReason) {
+          this.logSkipLeg(round, leg, driftReason);
+          return;
+        }
+      }
       if (leg.kind === "open" || leg.kind === "flip_open") {
         const synced = await this.syncLeverage(round, leg);
         if (!synced) {
@@ -919,6 +935,54 @@ export class TaskRunner {
     });
   }
 
+  private async checkPriceDrift(
+    round: RoundContext,
+    task: TaskRow,
+    leg: SchedulerLeg,
+  ): Promise<string | null> {
+    if (!task.max_price_drift_pct) {
+      return null;
+    }
+    let threshold: Decimal;
+    try {
+      threshold = new Decimal(task.max_price_drift_pct);
+    } catch {
+      return null;
+    }
+    if (!threshold.isFinite() || threshold.lt(0)) {
+      return null;
+    }
+    let ctx: MarketContext;
+    try {
+      ctx = await this.market.getMarketContext(leg.coin);
+      round.marketByCoin.set(leg.coin, ctx);
+    } catch {
+      return "market_data_unavailable";
+    }
+    const stored = this.priceReference?.get(task.leader_address, leg.coin);
+    const rawRef =
+      stored?.price ?? round.leader.entryPrices?.[leg.coin] ?? null;
+    if (!rawRef) {
+      return null;
+    }
+    let ref: Decimal;
+    let mid: Decimal;
+    try {
+      ref = new Decimal(rawRef);
+      mid = new Decimal(ctx.midPx);
+    } catch {
+      return null;
+    }
+    if (!ref.isFinite() || !ref.gt(0) || !mid.isFinite() || !mid.gt(0)) {
+      return null;
+    }
+    const drift =
+      leg.side === "buy"
+        ? mid.minus(ref).div(ref)
+        : ref.minus(mid).div(ref);
+    return drift.gt(threshold) ? "price_drift_exceeded" : null;
+  }
+
   private async checkTotalNotionalCapacity(
     task: TaskRow,
     round: RoundContext,
@@ -1001,7 +1065,8 @@ export class TaskRunner {
         `SELECT t.id, t.wallet_id, w.name AS wallet_name, t.leader_address,
                 t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
                 t.max_slippage, t.sizing_mode, t.max_total_notional_usd,
-                t.coin_whitelist, t.coin_blacklist, t.status, t.lock_baseline_ts
+                t.coin_whitelist, t.coin_blacklist, t.max_price_drift_pct,
+                t.status, t.lock_baseline_ts
          FROM copy_tasks t
          JOIN wallets w ON w.id = t.wallet_id
          WHERE t.id = ?`,
