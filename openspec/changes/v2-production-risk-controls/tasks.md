@@ -40,7 +40,7 @@
 ## 8. 备份与密钥分离提示
 
 - [x] 8.1 实现 `BackupService`：`VACUUM INTO` 临时文件原子重命名、0600、启动补备、周期检查、7 天清理、失败隔离；单测用临时 SQLite 验证备份可读、保留策略、权限与不可写失败不影响旧备份
-- [ ] 8.2 生产入口接入 BackupService、WalletHealthMonitor、AlertNotifier、Runtime 共享价格引用与告警回调；启动时对自动生成主密钥/未设置访问密码记录脱敏告警；配置/启动单测
+- [x] 8.2 生产入口接入 BackupService、WalletHealthMonitor、AlertNotifier、Runtime 共享价格引用与告警回调；启动时对自动生成主密钥/未设置访问密码记录脱敏告警；配置/启动单测
 
 ## 9. 文档与最终验证
 
