@@ -3,6 +3,10 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { AppContext } from "./context.js";
 import { TaskLifecycleError } from "./engine/taskLifecycle.js";
 import { HttpError } from "./http/errors.js";
+import {
+  registerComparisonRoutes,
+  registerLogRoutes,
+} from "./routes/comparisonLogs.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerWalletRoutes } from "./routes/wallets.js";
@@ -75,6 +79,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerWalletRoutes(app, options.context.wallets);
     registerTaskRoutes(app, options.context.tasks);
     registerDashboardRoutes(app, options.context.dashboard);
+    registerComparisonRoutes(app, options.context.comparison);
+    registerLogRoutes(app, options.context.logs);
   }
 
   return app;

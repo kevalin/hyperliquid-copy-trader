@@ -11,6 +11,8 @@ import {
 } from "./services/walletService.js";
 import { TaskService } from "./services/taskService.js";
 import { DashboardService } from "./services/dashboardService.js";
+import { ComparisonService } from "./services/comparisonService.js";
+import { ExecutionLogService } from "./services/executionLogService.js";
 
 export interface AppContextOptions {
   readonly db: AppDatabase;
@@ -34,6 +36,8 @@ export interface AppContext {
   readonly lifecycle: TaskLifecycleService;
   readonly tasks: TaskService;
   readonly dashboard: DashboardService;
+  readonly comparison: ComparisonService;
+  readonly logs: ExecutionLogService;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -71,6 +75,14 @@ export function createAppContext(options: AppContextOptions): AppContext {
     wallets,
     now: options.now,
   });
+  const comparison = new ComparisonService({
+    exchange: options.exchange,
+    market: options.market,
+    tasks,
+    lifecycle,
+    now: options.now,
+  });
+  const logs = new ExecutionLogService(options.db);
   return {
     db: options.db,
     exchange: options.exchange,
@@ -80,5 +92,7 @@ export function createAppContext(options: AppContextOptions): AppContext {
     lifecycle,
     tasks,
     dashboard,
+    comparison,
+    logs,
   };
 }
