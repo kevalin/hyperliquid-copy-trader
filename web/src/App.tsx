@@ -10,17 +10,19 @@ import {
 import { ComparisonPanel } from "./panels/ComparisonPanel";
 import { DashboardPanel } from "./panels/DashboardPanel";
 import { LogsPanel } from "./panels/LogsPanel";
+import { QualityPanel } from "./panels/QualityPanel";
 import { TasksPanel } from "./panels/TasksPanel";
 import { WalletsPanel } from "./panels/WalletsPanel";
 import { Alert } from "./ui";
 
-type TabId = "wallets" | "tasks" | "dashboard" | "comparison" | "logs";
+type TabId = "wallets" | "tasks" | "dashboard" | "comparison" | "logs" | "quality";
 
 const TABS: ReadonlyArray<{ readonly id: TabId; readonly label: string }> = [
   { id: "wallets", label: "钱包" },
   { id: "tasks", label: "任务" },
   { id: "dashboard", label: "看板" },
   { id: "comparison", label: "对比" },
+  { id: "quality", label: "质量" },
   { id: "logs", label: "日志" },
 ];
 
@@ -312,6 +314,12 @@ export function App() {
             />
           ) : null}
           {tab === "logs" ? <LogsPanel tasks={tasks} wallets={wallets} /> : null}
+          {tab === "quality" ? (
+            <QualityPanel
+              tasks={tasks}
+              onGoToTasks={() => setTab("tasks")}
+            />
+          ) : null}
         </div>
 
         <footer className="footer">

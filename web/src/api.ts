@@ -246,6 +246,25 @@ export interface KillAllResult {
   readonly failed: number;
 }
 
+export interface QualityView {
+  readonly taskId: number;
+  readonly sampleSize: number;
+  readonly orderAttempts: number;
+  readonly filledCount: number;
+  readonly partialCount: number;
+  readonly failedCount: number;
+  readonly skippedCount: number;
+  readonly fillRate: number | null;
+  readonly avgSlippageBps: number | null;
+  readonly avgLatencyMs: number | null;
+  readonly p50LatencyMs: number | null;
+  readonly p95LatencyMs: number | null;
+  readonly windowStart: number | null;
+  readonly windowEnd: number | null;
+  readonly latestLogAt: number | null;
+  readonly updatedAt: number;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -364,6 +383,9 @@ export const api = {
 
   killAll: () =>
     request<KillAllResult>("/api/emergency/kill-all", { method: "POST" }),
+
+  getQuality: (taskId: number) =>
+    request<QualityView>(`/api/tasks/${taskId}/quality`),
 
   getDashboard: (walletId: number) =>
     request<DashboardView>(`/api/wallets/${walletId}/dashboard`),

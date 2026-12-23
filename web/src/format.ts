@@ -84,6 +84,7 @@ const TRIGGER_LABELS: Record<string, string> = {
   startup: "启动恢复",
   resume: "恢复跟单",
   stop_close: "停止平仓",
+  risk_breaker: "风控熔断",
 };
 
 export function triggerSourceLabel(source: string): string {
@@ -115,6 +116,12 @@ const REASON_LABELS: Record<string, string> = {
   rejected: "交易所拒单",
   flip_leg1_close: "反手第一腿：平旧仓",
   flip_leg2_open: "反手第二腿：开新仓",
+  equity_unavailable: "净值不可用，本轮已安全中止",
+  coin_filtered: "币种被白/黑名单过滤",
+  max_total_notional: "超过单钱包总敞口上限",
+  max_total_notional_unknown: "已有仓位无法估值，保守跳过加仓",
+  price_drift_exceeded: "价格不利偏移超过防追高阈值",
+  max_drawdown_breaker: "触发最大回撤熔断",
 };
 
 export function formatReason(reason: string | null): string {
