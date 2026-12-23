@@ -1,0 +1,23 @@
+# Editor / OpenSpec swap files
+.SPEC.md.swp
+*.swp
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Runtime data, keys, and databases
+data/
+*.db
+*.db-*
+*.key
+*.pem
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# OS files
+.DS_Store
