@@ -294,7 +294,7 @@ export function WalletsPanel({
                     </button>
                     <button
                       type="button"
-                      className="btn btn-danger-solid btn-sm"
+                      className="btn btn-danger btn-sm"
                       onClick={() => void handleDelete(wallet.id)}
                       disabled={deletingId === wallet.id}
                     >

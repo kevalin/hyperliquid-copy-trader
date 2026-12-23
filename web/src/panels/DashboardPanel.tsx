@@ -16,6 +16,7 @@ import {
   sideLabel,
 } from "../format";
 import { Alert, EmptyState } from "../ui";
+import { useMediaQuery } from "../useMediaQuery";
 
 interface DashboardPanelProps {
   readonly wallets: Wallet[];
@@ -42,6 +43,7 @@ export function DashboardPanel({
   wallets,
   onGoToWallets,
 }: DashboardPanelProps) {
+  const isNarrow = useMediaQuery("(max-width: 720px)");
   const [selectedWalletId, setSelectedWalletId] = useState<number | null>(null);
   const [dashboard, setDashboard] = useState<DashboardView | null>(null);
   const [fills, setFills] = useState<FillsPageView | null>(null);
@@ -276,39 +278,33 @@ export function DashboardPanel({
         <p className="loading-text">正在加载看板数据…</p>
       ) : dashboard ? (
         <>
-          <div className="metric-grid">
-            <div className="metric">
+          <div className="account-summary">
+            <div className="account-primary">
               <span className="metric-label">账户总价值</span>
-              <span className="metric-value">
+              <span className="account-value">
                 {formatUsd(dashboard.balance.accountValue)}
               </span>
-              <span className="metric-sub">
+              <span className="account-equity">
                 总权益 {formatUsd(dashboard.balance.totalEquity)}
               </span>
             </div>
-            <div className="metric">
-              <span className="metric-label">可提现</span>
-              <span className="metric-value">
-                {formatUsd(dashboard.balance.withdrawable)}
-              </span>
-              <span className="metric-sub">withdrawable</span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">已用保证金</span>
-              <span className="metric-value">
-                {formatUsd(dashboard.balance.totalMarginUsed)}
-              </span>
-              <span className="metric-sub">totalMarginUsed</span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">现货 USDC</span>
-              <span className="metric-value">
-                {formatUsd(dashboard.balance.spotUsdc)}
-              </span>
-              <span className="metric-sub">
-                {dashboard.balance.unified ? "统一账户口径" : "现货余额"}
-              </span>
-            </div>
+            <dl className="balance-strip">
+              <div className="balance-item">
+                <dt>可提现</dt>
+                <dd>{formatUsd(dashboard.balance.withdrawable)}</dd>
+              </div>
+              <div className="balance-item">
+                <dt>已用保证金</dt>
+                <dd>{formatUsd(dashboard.balance.totalMarginUsed)}</dd>
+              </div>
+              <div className="balance-item">
+                <dt>现货 USDC</dt>
+                <dd>{formatUsd(dashboard.balance.spotUsdc)}</dd>
+                <dd className="balance-sub">
+                  {dashboard.balance.unified ? "统一账户口径" : "现货余额"}
+                </dd>
+              </div>
+            </dl>
           </div>
 
           <div className="section-block">
@@ -321,8 +317,8 @@ export function DashboardPanel({
             {dashboard.positions.length === 0 ? (
               <EmptyState title="暂无持仓" />
             ) : (
-              <div className="table-wrap" tabIndex={0} role="region" aria-label="当前持仓">
-                <table>
+              <div className="table-wrap record-wrap" tabIndex={isNarrow ? undefined : 0} role="region" aria-label="当前持仓">
+                <table className="record-list">
                   <thead>
                     <tr>
                       <th>币种</th>
@@ -339,44 +335,71 @@ export function DashboardPanel({
                   <tbody>
                     {dashboard.positions.map((position) => (
                       <tr key={position.coin}>
-                        <td className="mono strong">{position.coin}</td>
+                        <td className="mono strong">
+                          <span className="record-label">币种</span>
+                          <span className="record-value">{position.coin}</span>
+                        </td>
                         <td>
-                          <span
-                            className={
-                              position.side === "long"
-                                ? "side-long"
-                                : "side-short"
-                            }
-                          >
-                            {positionSideLabel(position.side)}
+                          <span className="record-label">方向</span>
+                          <span className="record-value">
+                            <span
+                              className={
+                                position.side === "long"
+                                  ? "side-long"
+                                  : "side-short"
+                              }
+                            >
+                              {positionSideLabel(position.side)}
+                            </span>
                           </span>
                         </td>
                         <td className="num" title={position.signedSize}>
-                          {formatValue(position.size)}
+                          <span className="record-label">数量</span>
+                          <span className="record-value">
+                            {formatValue(position.size)}
+                          </span>
                         </td>
                         <td className="num" title={position.entryPrice ?? undefined}>
-                          {formatValue(position.entryPrice)}
+                          <span className="record-label">开仓均价</span>
+                          <span className="record-value">
+                            {formatValue(position.entryPrice)}
+                          </span>
                         </td>
                         <td className="num" title={position.markPrice ?? undefined}>
-                          {formatValue(position.markPrice)}
+                          <span className="record-label">标记价</span>
+                          <span className="record-value">
+                            {formatValue(position.markPrice)}
+                          </span>
                         </td>
                         <td
                           className="num"
                           title={position.notionalValue ?? undefined}
                         >
-                          {formatUsd(position.notionalValue)}
+                          <span className="record-label">名义价值</span>
+                          <span className="record-value">
+                            {formatUsd(position.notionalValue)}
+                          </span>
                         </td>
                         <td className={`num pnl-${pnlTone(position.unrealizedPnl)}`}>
-                          {formatUsd(position.unrealizedPnl)}
-                        </td>
-                        <td className="num">
-                          {position.leverage}×{" "}
-                          <span className="muted">
-                            {position.leverageType === "cross" ? "全仓" : "逐仓"}
+                          <span className="record-label">未实现盈亏</span>
+                          <span className="record-value">
+                            {formatUsd(position.unrealizedPnl)}
                           </span>
                         </td>
                         <td className="num">
-                          {formatValue(position.liquidationPrice)}
+                          <span className="record-label">杠杆</span>
+                          <span className="record-value">
+                            {position.leverage}×{" "}
+                            <span className="muted">
+                              {position.leverageType === "cross" ? "全仓" : "逐仓"}
+                            </span>
+                          </span>
+                        </td>
+                        <td className="num">
+                          <span className="record-label">强平价</span>
+                          <span className="record-value">
+                            {formatValue(position.liquidationPrice)}
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -396,8 +419,8 @@ export function DashboardPanel({
             {dashboard.openOrders.length === 0 ? (
               <EmptyState title="暂无挂单" />
             ) : (
-              <div className="table-wrap" tabIndex={0} role="region" aria-label="当前挂单">
-                <table>
+              <div className="table-wrap record-wrap" tabIndex={isNarrow ? undefined : 0} role="region" aria-label="当前挂单">
+                <table className="record-list">
                   <thead>
                     <tr>
                       <th>币种</th>
@@ -411,24 +434,44 @@ export function DashboardPanel({
                   <tbody>
                     {dashboard.openOrders.map((order) => (
                       <tr key={order.oid}>
-                        <td className="mono strong">{order.coin}</td>
+                        <td className="mono strong">
+                          <span className="record-label">币种</span>
+                          <span className="record-value">{order.coin}</span>
+                        </td>
                         <td>
-                          <span
-                            className={
-                              order.side === "buy" ? "side-long" : "side-short"
-                            }
-                          >
-                            {sideLabel(order.side)}
+                          <span className="record-label">方向</span>
+                          <span className="record-value">
+                            <span
+                              className={
+                                order.side === "buy" ? "side-long" : "side-short"
+                              }
+                            >
+                              {sideLabel(order.side)}
+                            </span>
                           </span>
                         </td>
-                        <td className="num">{order.price}</td>
-                        <td className="num">{order.size}</td>
+                        <td className="num">
+                          <span className="record-label">价格</span>
+                          <span className="record-value">{order.price}</span>
+                        </td>
+                        <td className="num">
+                          <span className="record-label">数量</span>
+                          <span className="record-value">{order.size}</span>
+                        </td>
                         <td>
-                          <span className="badge badge-neutral">
-                            {order.reduceOnly ? "只减仓" : "普通"}
+                          <span className="record-label">类型</span>
+                          <span className="record-value">
+                            <span className="badge badge-neutral">
+                              {order.reduceOnly ? "只减仓" : "普通"}
+                            </span>
                           </span>
                         </td>
-                        <td className="num">{formatDateTime(order.timestamp)}</td>
+                        <td className="num">
+                          <span className="record-label">下单时间</span>
+                          <span className="record-value">
+                            {formatDateTime(order.timestamp)}
+                          </span>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -492,12 +535,12 @@ export function DashboardPanel({
             ) : activeFills ? (
               <>
                 <div
-                  className="table-wrap"
-                  tabIndex={0}
+                  className="table-wrap record-wrap"
+                  tabIndex={isNarrow ? undefined : 0}
                   role="region"
                   aria-label="成交历史"
                 >
-                  <table>
+                  <table className="record-list">
                     <thead>
                       <tr>
                         <th>时间</th>
@@ -514,22 +557,45 @@ export function DashboardPanel({
                         <tr
                           key={`${fill.tid ?? fill.oid ?? "fill"}-${fill.time}-${index}`}
                         >
-                          <td className="num">{formatDateTime(fill.time)}</td>
-                          <td className="mono strong">{fill.coin}</td>
-                          <td>
-                            <span
-                              className={
-                                fill.side === "buy" ? "side-long" : "side-short"
-                              }
-                            >
-                              {sideLabel(fill.side)}
+                          <td className="num">
+                            <span className="record-label">时间</span>
+                            <span className="record-value">
+                              {formatDateTime(fill.time)}
                             </span>
                           </td>
-                          <td className="num">{fill.price}</td>
-                          <td className="num">{fill.size}</td>
-                          <td className="num">{fill.fee}</td>
+                          <td className="mono strong">
+                            <span className="record-label">币种</span>
+                            <span className="record-value">{fill.coin}</span>
+                          </td>
+                          <td>
+                            <span className="record-label">方向</span>
+                            <span className="record-value">
+                              <span
+                                className={
+                                  fill.side === "buy" ? "side-long" : "side-short"
+                                }
+                              >
+                                {sideLabel(fill.side)}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="num">
+                            <span className="record-label">价格</span>
+                            <span className="record-value">{fill.price}</span>
+                          </td>
+                          <td className="num">
+                            <span className="record-label">数量</span>
+                            <span className="record-value">{fill.size}</span>
+                          </td>
+                          <td className="num">
+                            <span className="record-label">手续费</span>
+                            <span className="record-value">{fill.fee}</span>
+                          </td>
                           <td className={`num pnl-${pnlTone(fill.closedPnl)}`}>
-                            {formatUsd(fill.closedPnl)}
+                            <span className="record-label">已实现盈亏</span>
+                            <span className="record-value">
+                              {formatUsd(fill.closedPnl)}
+                            </span>
                           </td>
                         </tr>
                       ))}

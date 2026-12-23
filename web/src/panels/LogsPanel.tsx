@@ -17,6 +17,7 @@ import {
   triggerSourceLabel,
 } from "../format";
 import { Alert, EmptyState } from "../ui";
+import { useMediaQuery } from "../useMediaQuery";
 
 interface LogsPanelProps {
   readonly tasks: CopyTask[];
@@ -65,6 +66,7 @@ function resultBadgeClass(result: string): string {
 }
 
 export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
+  const isNarrow = useMediaQuery("(max-width: 720px)");
   const [draft, setDraft] = useState<FilterDraft>(EMPTY_DRAFT);
   const [applied, setApplied] = useState<LogsQuery>({});
   const [page, setPage] = useState(1);
@@ -159,6 +161,24 @@ export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
     applied.coin !== undefined ||
     applied.result !== undefined ||
     applied.triggerSource !== undefined;
+  const activeFilterSummary: string[] = [];
+  if (applied.taskId !== undefined) {
+    activeFilterSummary.push(`任务 #${applied.taskId}`);
+  }
+  if (applied.walletId !== undefined) {
+    activeFilterSummary.push(
+      `钱包 ${walletOptions.get(applied.walletId) ?? `#${applied.walletId}`}`,
+    );
+  }
+  if (applied.coin !== undefined) {
+    activeFilterSummary.push(`币种 ${applied.coin}`);
+  }
+  if (applied.result !== undefined) {
+    activeFilterSummary.push(`结果 ${resultLabel(applied.result)}`);
+  }
+  if (applied.triggerSource !== undefined) {
+    activeFilterSummary.push(`来源 ${triggerSourceLabel(applied.triggerSource)}`);
+  }
 
   return (
     <section className="panel" aria-labelledby="logs-heading">
@@ -277,6 +297,13 @@ export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
         </div>
       </form>
 
+      {queryActive && activeFilterSummary.length > 0 ? (
+        <p className="applied-filters" role="status">
+          <span className="applied-filters-label">已应用筛选</span>
+          <span>{activeFilterSummary.join(" · ")}</span>
+        </p>
+      ) : null}
+
       {error ? (
         <Alert tone={data ? "warning" : "error"}>
           {data ? "刷新失败，显示上次日志数据：" : "加载日志失败："}
@@ -298,12 +325,12 @@ export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
       ) : data ? (
         <>
           <div
-            className="table-wrap"
-            tabIndex={0}
+            className="table-wrap record-wrap logs-table-wrap"
+            tabIndex={isNarrow ? undefined : 0}
             role="region"
             aria-label="执行日志"
           >
-            <table className="logs-table">
+            <table className="logs-table record-list">
               <thead>
                 <tr>
                   <th>时间</th>
@@ -323,46 +350,88 @@ export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
               <tbody>
                 {data.logs.map((log) => (
                   <tr key={log.id}>
-                    <td className="num nowrap">{formatDateTime(log.createdAt)}</td>
-                    <td>
-                      <span className="source-tag">
-                        {triggerSourceLabel(log.triggerSource)}
+                    <td className="num nowrap log-cell-time">
+                      <span className="record-label">时间</span>
+                      <span className="record-value">
+                        {formatDateTime(log.createdAt)}
                       </span>
                     </td>
-                    <td>
-                      <span className="wallet-cell">
-                        {log.walletName}
-                        <span className="muted">#{log.walletId}</span>
+                    <td className="log-cell-source">
+                      <span className="record-label">触发来源</span>
+                      <span className="record-value">
+                        <span className="source-tag">
+                          {triggerSourceLabel(log.triggerSource)}
+                        </span>
                       </span>
                     </td>
-                    <td className="num">#{log.taskId}</td>
-                    <td className="mono strong">{log.coin}</td>
-                    <td>
-                      <span className={resultBadgeClass(log.result)}>
-                        {resultLabel(log.result)}
+                    <td className="log-cell-wallet">
+                      <span className="record-label">钱包</span>
+                      <span className="record-value">
+                        <span className="wallet-cell">
+                          {log.walletName}
+                          <span className="muted">#{log.walletId}</span>
+                        </span>
                       </span>
                     </td>
-                    <td className="num nowrap">
-                      {log.posBefore ?? "—"} → {log.targetPos ?? "—"}
+                    <td className="num log-cell-task">
+                      <span className="record-label">任务</span>
+                      <span className="record-value">#{log.taskId}</span>
                     </td>
-                    <td className="num nowrap">
-                      {log.side
-                        ? `${sideLabel(log.side)}${log.orderQty ? ` ${log.orderQty}` : ""}`
-                        : log.orderQty ?? "—"}
+                    <td className="mono strong log-cell-coin">
+                      <span className="record-label">币种</span>
+                      <span className="record-value">{log.coin}</span>
                     </td>
-                    <td className="num">
-                      <div>{log.avgFillPx ?? "—"}</div>
-                      {log.slippageBps !== null ? (
-                        <div className="cell-sub">滑点 {log.slippageBps} bps</div>
-                      ) : null}
-                      {log.leaderPx !== null ? (
-                        <div className="cell-sub">Leader {log.leaderPx}</div>
-                      ) : null}
+                    <td className="log-cell-result">
+                      <span className="record-label">结果</span>
+                      <span className="record-value">
+                        <span className={resultBadgeClass(log.result)}>
+                          {resultLabel(log.result)}
+                        </span>
+                      </span>
                     </td>
-                    <td className="num nowrap">{formatLatency(log.latencyMs)}</td>
-                    <td className="reason-cell">{formatReason(log.reason)}</td>
-                    <td className="cloid-cell">
-                      {log.cloid ? <code>{log.cloid}</code> : "—"}
+                    <td className="num nowrap log-cell-pos">
+                      <span className="record-label">仓位（前 → 目标）</span>
+                      <span className="record-value">
+                        {log.posBefore ?? "—"} → {log.targetPos ?? "—"}
+                      </span>
+                    </td>
+                    <td className="num nowrap log-cell-order">
+                      <span className="record-label">订单</span>
+                      <span className="record-value">
+                        {log.side
+                          ? `${sideLabel(log.side)}${log.orderQty ? ` ${log.orderQty}` : ""}`
+                          : log.orderQty ?? "—"}
+                      </span>
+                    </td>
+                    <td className="num log-cell-fill">
+                      <span className="record-label">成交均价 / 滑点</span>
+                      <span className="record-value">
+                        <span>{log.avgFillPx ?? "—"}</span>
+                        {log.slippageBps !== null ? (
+                          <span className="cell-sub">滑点 {log.slippageBps} bps</span>
+                        ) : null}
+                        {log.leaderPx !== null ? (
+                          <span className="cell-sub">Leader {log.leaderPx}</span>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td className="num nowrap log-cell-latency">
+                      <span className="record-label">延迟</span>
+                      <span className="record-value">
+                        {formatLatency(log.latencyMs)}
+                      </span>
+                    </td>
+                    <td className="reason-cell log-cell-reason">
+                      <span className="record-label">原因</span>
+                      <span className="record-value">
+                        {formatReason(log.reason)}
+                      </span>
+                    </td>
+                    <td className="cloid-cell log-cell-cloid">
+                      <span className="record-label">cloid</span>
+                      <span className="record-value">
+                        {log.cloid ? <code>{log.cloid}</code> : "—"}
+                      </span>
                     </td>
                   </tr>
                 ))}

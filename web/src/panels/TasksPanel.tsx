@@ -23,7 +23,6 @@ interface TasksPanelProps {
   readonly loading: boolean;
   readonly refreshReference: () => Promise<void>;
   readonly onGoToWallets: () => void;
-  readonly onOpenKillAll?: (() => void) | undefined;
 }
 
 type FormMode = "create" | "edit" | null;
@@ -87,7 +86,6 @@ export function TasksPanel({
   loading,
   refreshReference,
   onGoToWallets,
-  onOpenKillAll,
 }: TasksPanelProps) {
   const [formMode, setFormMode] = useState<FormMode>(null);
   const [editing, setEditing] = useState<CopyTask | null>(null);
@@ -109,6 +107,7 @@ export function TasksPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmCloseId, setConfirmCloseId] = useState<number | null>(null);
+  const [riskOpen, setRiskOpen] = useState(false);
 
   const walletsWithoutTask = wallets.filter(
     (wallet) => !tasks.some((task) => task.walletId === wallet.id),
@@ -131,6 +130,7 @@ export function TasksPanel({
     setCoinBlacklist("");
     setMaxPriceDriftPct("");
     setMaxDrawdownPct("");
+    setRiskOpen(false);
     setError(null);
     setNotice(null);
     setConfirmCloseId(null);
@@ -152,6 +152,7 @@ export function TasksPanel({
     setCoinBlacklist(task.coinBlacklist?.join(", ") ?? "");
     setMaxPriceDriftPct(formatOptionalThresholdInput(task.maxPriceDriftPct));
     setMaxDrawdownPct(formatOptionalThresholdInput(task.maxDrawdownPct));
+    setRiskOpen(true);
     setError(null);
     setNotice(null);
     setConfirmCloseId(null);
@@ -264,6 +265,13 @@ export function TasksPanel({
   }
 
   const anyBusy = busyKey !== null;
+  const riskEnabledCount = [
+    maxTotalNotionalUsd,
+    coinWhitelist,
+    coinBlacklist,
+    maxPriceDriftPct,
+    maxDrawdownPct,
+  ].filter((value) => value.trim() !== "").length;
 
   return (
     <section className="panel" aria-labelledby="tasks-heading">
@@ -277,15 +285,6 @@ export function TasksPanel({
           </p>
         </div>
         <div className="action-row">
-          {onOpenKillAll ? (
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={onOpenKillAll}
-            >
-              紧急全停
-            </button>
-          ) : null}
           <button
             type="button"
             className="btn btn-primary"
@@ -328,207 +327,237 @@ export function TasksPanel({
               </span>
             ) : null}
           </div>
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="task-wallet">Follower 钱包</label>
-              {formMode === "edit" && editing ? (
+          <fieldset className="form-section">
+            <legend className="form-section-title">跟随对象</legend>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="task-wallet">Follower 钱包</label>
+                {formMode === "edit" && editing ? (
+                  <input
+                    id="task-wallet"
+                    value={`${editing.walletName}（${shortenText(editing.walletAddress, 18)}）`}
+                    disabled
+                  />
+                ) : (
+                  <select
+                    id="task-wallet"
+                    name="walletId"
+                    value={walletId}
+                    onChange={(event) => setWalletId(event.target.value)}
+                    disabled={busy}
+                    required
+                  >
+                    <option value="">请选择钱包</option>
+                    {wallets.map((wallet) => (
+                      <option key={wallet.id} value={wallet.id}>
+                        {wallet.name}
+                        {walletsWithoutTask.some((item) => item.id === wallet.id)
+                          ? ""
+                          : "（已有任务）"}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="task-leader">Leader 地址</label>
                 <input
-                  id="task-wallet"
-                  value={`${editing.walletName}（${shortenText(editing.walletAddress, 18)}）`}
-                  disabled
-                />
-              ) : (
-                <select
-                  id="task-wallet"
-                  name="walletId"
-                  value={walletId}
-                  onChange={(event) => setWalletId(event.target.value)}
+                  id="task-leader"
+                  name="leaderAddress"
+                  className="mono"
+                  value={leaderAddress}
+                  onChange={(event) => setLeaderAddress(event.target.value)}
+                  placeholder="0x…"
+                  autoComplete="off"
+                  spellCheck={false}
                   disabled={busy}
                   required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="task-mode">跟单模式</label>
+                <select
+                  id="task-mode"
+                  name="mode"
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value as TaskMode)}
+                  disabled={busy}
                 >
-                  <option value="">请选择钱包</option>
-                  {wallets.map((wallet) => (
-                    <option key={wallet.id} value={wallet.id}>
-                      {wallet.name}
-                      {walletsWithoutTask.some((item) => item.id === wallet.id)
-                        ? ""
-                        : "（已有任务）"}
-                    </option>
-                  ))}
+                  <option value="sync">同步持仓（sync）</option>
+                  <option value="new_only">只跟新单（new_only）</option>
                 </select>
-              )}
+                <span className="hint">
+                  只跟新单：启动时锁定 Leader 已有持仓，只跟随之后的新开仓。
+                </span>
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="task-leader">Leader 地址</label>
-              <input
-                id="task-leader"
-                name="leaderAddress"
-                className="mono"
-                value={leaderAddress}
-                onChange={(event) => setLeaderAddress(event.target.value)}
-                placeholder="0x…"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                required
-              />
+          </fieldset>
+
+          <fieldset className="form-section">
+            <legend className="form-section-title">仓位与下单</legend>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="task-ratio">跟单比例</label>
+                <input
+                  id="task-ratio"
+                  name="ratio"
+                  inputMode="decimal"
+                  value={ratio}
+                  onChange={(event) => setRatio(event.target.value)}
+                  disabled={busy}
+                  required
+                />
+                <span className="hint">
+                  {sizingMode === "equity_ratio"
+                    ? "净值比例模式的风险系数，必须大于 0；实际比例随两类账户净值变化。"
+                    : "必须大于 0，例如 1 表示 1:1。"}
+                </span>
+              </div>
+              <div className="field">
+                <label htmlFor="task-notional">单币种名义上限 (USD)</label>
+                <input
+                  id="task-notional"
+                  name="maxNotionalUsd"
+                  inputMode="decimal"
+                  value={maxNotionalUsd}
+                  onChange={(event) => setMaxNotionalUsd(event.target.value)}
+                  disabled={busy}
+                  required
+                />
+                <span className="hint">不能低于 10 USD。</span>
+              </div>
+              <div className="field">
+                <label htmlFor="task-leverage">最大杠杆</label>
+                <input
+                  id="task-leverage"
+                  name="maxLeverage"
+                  inputMode="numeric"
+                  value={maxLeverage}
+                  onChange={(event) => setMaxLeverage(event.target.value)}
+                  disabled={busy}
+                  required
+                />
+                <span className="hint">1–100 的整数，与 Leader 实际杠杆取较小值。</span>
+              </div>
+              <div className="field">
+                <label htmlFor="task-slippage">最大滑点</label>
+                <input
+                  id="task-slippage"
+                  name="maxSlippage"
+                  inputMode="decimal"
+                  value={maxSlippage}
+                  onChange={(event) => setMaxSlippage(event.target.value)}
+                  disabled={busy}
+                  required
+                />
+                <span className="hint">[0, 1) 之间的小数，0.01 表示 1%。</span>
+              </div>
+              <div className="field">
+                <label htmlFor="task-sizing-mode">仓位模式</label>
+                <select
+                  id="task-sizing-mode"
+                  name="sizingMode"
+                  value={sizingMode}
+                  onChange={(event) =>
+                    setSizingMode(event.target.value as TaskSizingMode)
+                  }
+                  disabled={busy}
+                >
+                  <option value="fixed_ratio">固定比例（fixed_ratio）</option>
+                  <option value="equity_ratio">按净值比例（equity_ratio）</option>
+                </select>
+                <span className="hint">
+                  净值比例模式用 Follower/Leader 净值 × 风险系数动态算比例。
+                </span>
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="task-mode">跟单模式</label>
-              <select
-                id="task-mode"
-                name="mode"
-                value={mode}
-                onChange={(event) => setMode(event.target.value as TaskMode)}
-                disabled={busy}
-              >
-                <option value="sync">同步持仓（sync）</option>
-                <option value="new_only">只跟新单（new_only）</option>
-              </select>
-              <span className="hint">
-                只跟新单：启动时锁定 Leader 已有持仓，只跟随之后的新开仓。
-              </span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-ratio">跟单比例</label>
-              <input
-                id="task-ratio"
-                name="ratio"
-                inputMode="decimal"
-                value={ratio}
-                onChange={(event) => setRatio(event.target.value)}
-                disabled={busy}
-                required
-              />
-              <span className="hint">
-                {sizingMode === "equity_ratio"
-                  ? "净值比例模式的风险系数，必须大于 0；实际比例随两类账户净值变化。"
-                  : "必须大于 0，例如 1 表示 1:1。"}
-              </span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-notional">单币种名义上限 (USD)</label>
-              <input
-                id="task-notional"
-                name="maxNotionalUsd"
-                inputMode="decimal"
-                value={maxNotionalUsd}
-                onChange={(event) => setMaxNotionalUsd(event.target.value)}
-                disabled={busy}
-                required
-              />
-              <span className="hint">不能低于 10 USD。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-leverage">最大杠杆</label>
-              <input
-                id="task-leverage"
-                name="maxLeverage"
-                inputMode="numeric"
-                value={maxLeverage}
-                onChange={(event) => setMaxLeverage(event.target.value)}
-                disabled={busy}
-                required
-              />
-              <span className="hint">1–100 的整数，与 Leader 实际杠杆取较小值。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-slippage">最大滑点</label>
-              <input
-                id="task-slippage"
-                name="maxSlippage"
-                inputMode="decimal"
-                value={maxSlippage}
-                onChange={(event) => setMaxSlippage(event.target.value)}
-                disabled={busy}
-                required
-              />
-              <span className="hint">[0, 1) 之间的小数，0.01 表示 1%。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-sizing-mode">仓位模式</label>
-              <select
-                id="task-sizing-mode"
-                name="sizingMode"
-                value={sizingMode}
-                onChange={(event) =>
-                  setSizingMode(event.target.value as TaskSizingMode)
-                }
-                disabled={busy}
-              >
-                <option value="fixed_ratio">固定比例（fixed_ratio）</option>
-                <option value="equity_ratio">按净值比例（equity_ratio）</option>
-              </select>
-              <span className="hint">
-                净值比例模式用 Follower/Leader 净值 × 风险系数动态算比例。
-              </span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-total-notional">单钱包总敞口上限 (USD)</label>
-              <input
-                id="task-total-notional"
-                name="maxTotalNotionalUsd"
-                inputMode="decimal"
-                value={maxTotalNotionalUsd}
-                onChange={(event) => setMaxTotalNotionalUsd(event.target.value)}
-                placeholder="留空表示不限"
-                disabled={busy}
-              />
-              <span className="hint">低于 10 USD 或非法数值会被拒绝；减仓不受限。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-coin-whitelist">币种白名单</label>
-              <input
-                id="task-coin-whitelist"
-                name="coinWhitelist"
-                className="mono"
-                value={coinWhitelist}
-                onChange={(event) => setCoinWhitelist(event.target.value)}
-                placeholder="例如 BTC, ETH（留空不限）"
-                disabled={busy}
-              />
-              <span className="hint">仅允许这些币种开/加仓，逗号或空格分隔。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-coin-blacklist">币种黑名单</label>
-              <input
-                id="task-coin-blacklist"
-                name="coinBlacklist"
-                className="mono"
-                value={coinBlacklist}
-                onChange={(event) => setCoinBlacklist(event.target.value)}
-                placeholder="例如 SOL（黑名单优先）"
-                disabled={busy}
-              />
-              <span className="hint">被排除币种只允许减仓/平仓，不新开仓。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-price-drift">防追高偏离阈值</label>
-              <input
-                id="task-price-drift"
-                name="maxPriceDriftPct"
-                inputMode="decimal"
-                value={maxPriceDriftPct}
-                onChange={(event) => setMaxPriceDriftPct(event.target.value)}
-                placeholder="例如 0.01 表示 1%"
-                disabled={busy}
-              />
-              <span className="hint">[0, 1) 小数；留空关闭。盘口中价相对 Leader 成交价不利偏移超阈值时跳过增加风险单。</span>
-            </div>
-            <div className="field">
-              <label htmlFor="task-max-drawdown">最大回撤熔断阈值</label>
-              <input
-                id="task-max-drawdown"
-                name="maxDrawdownPct"
-                inputMode="decimal"
-                value={maxDrawdownPct}
-                onChange={(event) => setMaxDrawdownPct(event.target.value)}
-                placeholder="例如 0.15 表示 15%"
-                disabled={busy}
-              />
-              <span className="hint">(0, 1) 小数；留空关闭。按运行期净值高水位触发自动停止并平仓。</span>
-            </div>
-          </div>
+          </fieldset>
+
+          <fieldset className="form-section">
+            <legend className="sr-only">风险保护</legend>
+            <details
+              className="risk-details"
+              open={riskOpen}
+              onToggle={(event) => setRiskOpen(event.currentTarget.open)}
+            >
+              <summary className="risk-toggle">
+                <span className="risk-toggle-title">风险保护</span>
+                <span className="risk-toggle-meta">
+                  <span className="risk-count">已启用 {riskEnabledCount} 项</span>
+                  <span className="risk-caret" aria-hidden="true">
+                    ▾
+                  </span>
+                </span>
+              </summary>
+              <div className="form-grid risk-grid">
+                <div className="field">
+                  <label htmlFor="task-total-notional">单钱包总敞口上限 (USD)</label>
+                  <input
+                    id="task-total-notional"
+                    name="maxTotalNotionalUsd"
+                    inputMode="decimal"
+                    value={maxTotalNotionalUsd}
+                    onChange={(event) => setMaxTotalNotionalUsd(event.target.value)}
+                    placeholder="留空表示不限"
+                    disabled={busy}
+                  />
+                  <span className="hint">低于 10 USD 或非法数值会被拒绝；减仓不受限。</span>
+                </div>
+                <div className="field">
+                  <label htmlFor="task-coin-whitelist">币种白名单</label>
+                  <input
+                    id="task-coin-whitelist"
+                    name="coinWhitelist"
+                    className="mono"
+                    value={coinWhitelist}
+                    onChange={(event) => setCoinWhitelist(event.target.value)}
+                    placeholder="例如 BTC, ETH（留空不限）"
+                    disabled={busy}
+                  />
+                  <span className="hint">仅允许这些币种开/加仓，逗号或空格分隔。</span>
+                </div>
+                <div className="field">
+                  <label htmlFor="task-coin-blacklist">币种黑名单</label>
+                  <input
+                    id="task-coin-blacklist"
+                    name="coinBlacklist"
+                    className="mono"
+                    value={coinBlacklist}
+                    onChange={(event) => setCoinBlacklist(event.target.value)}
+                    placeholder="例如 SOL（黑名单优先）"
+                    disabled={busy}
+                  />
+                  <span className="hint">被排除币种只允许减仓/平仓，不新开仓。</span>
+                </div>
+                <div className="field">
+                  <label htmlFor="task-price-drift">防追高偏离阈值</label>
+                  <input
+                    id="task-price-drift"
+                    name="maxPriceDriftPct"
+                    inputMode="decimal"
+                    value={maxPriceDriftPct}
+                    onChange={(event) => setMaxPriceDriftPct(event.target.value)}
+                    placeholder="例如 0.01 表示 1%"
+                    disabled={busy}
+                  />
+                  <span className="hint">[0, 1) 小数；留空关闭。盘口中价相对 Leader 成交价不利偏移超阈值时跳过增加风险单。</span>
+                </div>
+                <div className="field">
+                  <label htmlFor="task-max-drawdown">最大回撤熔断阈值</label>
+                  <input
+                    id="task-max-drawdown"
+                    name="maxDrawdownPct"
+                    inputMode="decimal"
+                    value={maxDrawdownPct}
+                    onChange={(event) => setMaxDrawdownPct(event.target.value)}
+                    placeholder="例如 0.15 表示 15%"
+                    disabled={busy}
+                  />
+                  <span className="hint">(0, 1) 小数；留空关闭。按运行期净值高水位触发自动停止并平仓。</span>
+                </div>
+              </div>
+            </details>
+          </fieldset>
           {error ? <Alert tone="error">{error}</Alert> : null}
           <div className="form-actions">
             <button
@@ -568,7 +597,7 @@ export function TasksPanel({
             const actionBusy = busyKey?.startsWith(`${task.id}:`) ?? false;
             const isConfirmingClose = confirmCloseId === task.id;
             return (
-              <li key={task.id} className="task-card">
+              <li key={task.id} className={`task-card task-card-${task.status}`}>
                 <div className="task-card-head">
                   <div className="task-identity">
                     <h2 className="task-title">
@@ -616,39 +645,49 @@ export function TasksPanel({
                 task.coinBlacklist !== null ||
                 task.maxPriceDriftPct !== null ||
                 task.maxDrawdownPct !== null ? (
-                  <div className="risk-summary" aria-label="V2 实盘风控配置">
+                  <dl className="risk-setting-grid" aria-label="V2 实盘风控配置">
                     {task.sizingMode === "equity_ratio" ? (
-                      <span className="risk-chip">净值比例</span>
+                      <div>
+                        <dt>仓位模式</dt>
+                        <dd>净值比例</dd>
+                      </div>
                     ) : null}
                     {task.maxTotalNotionalUsd !== null ? (
-                      <span className="risk-chip">
-                        总敞口上限 {formatUsd(task.maxTotalNotionalUsd)}
-                      </span>
+                      <div>
+                        <dt>总敞口上限</dt>
+                        <dd>{formatUsd(task.maxTotalNotionalUsd)}</dd>
+                      </div>
                     ) : null}
                     {task.coinWhitelist !== null ? (
-                      <span className="risk-chip">
-                        白名单 {formatCoinList(task.coinWhitelist)}
-                      </span>
+                      <div>
+                        <dt>白名单</dt>
+                        <dd>{formatCoinList(task.coinWhitelist)}</dd>
+                      </div>
                     ) : null}
                     {task.coinBlacklist !== null ? (
-                      <span className="risk-chip">
-                        黑名单 {formatCoinList(task.coinBlacklist)}
-                      </span>
+                      <div>
+                        <dt>黑名单</dt>
+                        <dd>{formatCoinList(task.coinBlacklist)}</dd>
+                      </div>
                     ) : null}
                     {task.maxPriceDriftPct !== null ? (
-                      <span className="risk-chip">
-                        防追高 {formatOptionalPct(task.maxPriceDriftPct)}
-                      </span>
+                      <div>
+                        <dt>防追高</dt>
+                        <dd>{formatOptionalPct(task.maxPriceDriftPct)}</dd>
+                      </div>
                     ) : null}
                     {task.maxDrawdownPct !== null ? (
-                      <span className="risk-chip">
-                        回撤熔断 {formatOptionalPct(task.maxDrawdownPct)}
-                        {task.peakEquityUsd !== null
-                          ? ` · 峰值 ${formatUsd(task.peakEquityUsd)}`
-                          : ""}
-                      </span>
+                      <div>
+                        <dt>回撤熔断</dt>
+                        <dd>
+                          {formatOptionalPct(task.maxDrawdownPct)}
+                          {task.peakEquityUsd !== null
+                            ? ` · 峰值 ${formatUsd(task.peakEquityUsd)}`
+                            : ""}
+                        </dd>
+                      </div>
                     ) : null}
-                  </div>
+                  </dl>
                 ) : null}
 
                 {task.status === "closing" ? (
@@ -685,7 +724,7 @@ export function TasksPanel({
                       </button>
                       <button
                         type="button"
-                        className="btn btn-danger-solid btn-sm"
+                        className="btn btn-danger btn-sm"
                         onClick={() => void runAction(task, "stop-close")}
                         disabled={actionBusy}
                       >

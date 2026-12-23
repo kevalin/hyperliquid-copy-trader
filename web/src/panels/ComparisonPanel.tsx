@@ -246,86 +246,209 @@ export function ComparisonPanel({
               hint="Leader 当前无主永续持仓，且没有跟随或锁定币种。"
             />
           ) : (
-            <div
-              className="table-wrap"
-              tabIndex={0}
-              role="region"
-              aria-label="跟单对比"
-            >
-              <table>
-                <thead>
-                  <tr>
-                    <th>币种</th>
-                    <th>Leader 仓位</th>
-                    <th>目标仓位</th>
-                    <th>Follower 实际仓位</th>
-                    <th>偏差</th>
-                    <th>状态 / 标记</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparison.rows.map((row) => {
-                    const unavailable = row.targetReason !== "ok";
-                    return (
-                      <tr
-                        key={row.coin}
-                        className={row.isLocked ? "row-locked" : undefined}
-                      >
-                        <td className="mono strong">
+            <>
+              <div
+                className="table-wrap comparison-table-wrap"
+                tabIndex={0}
+                role="region"
+                aria-label="跟单对比"
+              >
+                <table className="comparison-table">
+                  <thead>
+                    <tr>
+                      <th>币种</th>
+                      <th className="rail-head">Leader 仓位</th>
+                      <th className="rail-head">目标仓位</th>
+                      <th className="rail-head">Follower 实际仓位</th>
+                      <th>偏差</th>
+                      <th>状态 / 标记</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {comparison.rows.map((row) => {
+                      const unavailable = row.targetReason !== "ok";
+                      return (
+                        <tr
+                          key={row.coin}
+                          className={
+                            row.isLocked
+                              ? "row-locked"
+                              : unavailable
+                                ? "row-unavailable"
+                                : undefined
+                          }
+                        >
+                          <td className="mono strong">
+                            {row.coin}
+                            {row.isLocked ? (
+                              <span className="lock-dot" aria-hidden="true">
+                                ●
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="num rail-cell rail-start">
+                            <div className="rail-node">
+                              <span className="rail-dot" aria-hidden="true" />
+                              <span className="rail-value">{row.leaderPos}</span>
+                            </div>
+                          </td>
+                          <td className="num rail-cell rail-mid">
+                            <div className="rail-node">
+                              <span className="rail-dot" aria-hidden="true" />
+                              <span className="rail-value">
+                                {row.isLocked ? (
+                                  <span className="unavailable-value">
+                                    不适用（锁定）
+                                  </span>
+                                ) : unavailable || row.targetPos === null ? (
+                                  <span className="unavailable-value">不可用</span>
+                                ) : (
+                                  row.targetPos
+                                )}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="num rail-cell rail-end">
+                            <div className="rail-node">
+                              <span className="rail-dot" aria-hidden="true" />
+                              <span className="rail-value">{row.followerPos}</span>
+                            </div>
+                          </td>
+                          <td className="num">
+                            {row.isLocked ? (
+                              <span className="unavailable-value">不适用</span>
+                            ) : unavailable || row.delta === null ? (
+                              <span className="unavailable-value">不可用</span>
+                            ) : (
+                              formatSigned(row.delta)
+                            )}
+                          </td>
+                          <td>
+                            {row.isLocked ? (
+                              <span className="badge badge-locked">
+                                {rowStatusLabel(row)}
+                              </span>
+                            ) : unavailable ? (
+                              <span className="badge badge-warning">
+                                {rowStatusLabel(row)}
+                              </span>
+                            ) : (
+                              <span
+                                className={
+                                  row.isFollowed
+                                    ? "badge badge-neutral"
+                                    : "badge badge-paused"
+                                }
+                              >
+                                {rowStatusLabel(row)}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <ul className="comparison-records">
+                {comparison.rows.map((row) => {
+                  const unavailable = row.targetReason !== "ok";
+                  const statusBadgeClass = row.isLocked
+                    ? "badge badge-locked"
+                    : unavailable
+                      ? "badge badge-warning"
+                      : row.isFollowed
+                        ? "badge badge-neutral"
+                        : "badge badge-paused";
+                  return (
+                    <li
+                      key={row.coin}
+                      className={
+                        row.isLocked
+                          ? "comparison-record row-locked"
+                          : "comparison-record"
+                      }
+                    >
+                      <div className="comparison-record-head">
+                        <span className="mono strong">
                           {row.coin}
                           {row.isLocked ? (
                             <span className="lock-dot" aria-hidden="true">
                               ●
                             </span>
                           ) : null}
-                        </td>
-                        <td className="num">{row.leaderPos}</td>
-                        <td className="num">
-                          {row.isLocked ? (
-                            <span className="unavailable-value">不适用（锁定）</span>
-                          ) : unavailable || row.targetPos === null ? (
-                            <span className="unavailable-value">不可用</span>
-                          ) : (
-                            row.targetPos
-                          )}
-                        </td>
-                        <td className="num">{row.followerPos}</td>
-                        <td className="num">
-                          {row.isLocked ? (
-                            <span className="unavailable-value">不适用</span>
-                          ) : unavailable || row.delta === null ? (
-                            <span className="unavailable-value">不可用</span>
-                          ) : (
-                            formatSigned(row.delta)
-                          )}
-                        </td>
-                        <td>
-                          {row.isLocked ? (
-                            <span className="badge badge-locked">
-                              {rowStatusLabel(row)}
-                            </span>
-                          ) : unavailable ? (
-                            <span className="badge badge-warning">
-                              {rowStatusLabel(row)}
-                            </span>
-                          ) : (
-                            <span
-                              className={
-                                row.isFollowed
-                                  ? "badge badge-neutral"
-                                  : "badge badge-paused"
-                              }
-                            >
-                              {rowStatusLabel(row)}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </span>
+                        <span className={statusBadgeClass}>
+                          {rowStatusLabel(row)}
+                        </span>
+                      </div>
+                      <div
+                        className="alignment-rail"
+                        role="group"
+                        aria-label="Leader → 目标 → Follower 仓位刻度"
+                      >
+                        <span className="alignment-track" aria-hidden="true" />
+                        <div className="alignment-point">
+                          <span className="alignment-dot" aria-hidden="true" />
+                          <span className="alignment-value num">
+                            {row.leaderPos}
+                          </span>
+                          <span className="alignment-label">Leader 仓位</span>
+                        </div>
+                        <div
+                          className={
+                            row.isLocked || unavailable
+                              ? "alignment-point alignment-point-target alignment-point-unavailable"
+                              : "alignment-point alignment-point-target"
+                          }
+                        >
+                          <span className="alignment-dot" aria-hidden="true" />
+                          <span className="alignment-value num">
+                            {row.isLocked ? (
+                              <span className="unavailable-value">
+                                不适用（锁定）
+                              </span>
+                            ) : unavailable || row.targetPos === null ? (
+                              <span className="unavailable-value">不可用</span>
+                            ) : (
+                              row.targetPos
+                            )}
+                          </span>
+                          <span className="alignment-label">目标仓位</span>
+                        </div>
+                        <div className="alignment-point">
+                          <span className="alignment-dot" aria-hidden="true" />
+                          <span className="alignment-value num">
+                            {row.followerPos}
+                          </span>
+                          <span className="alignment-label">
+                            Follower 实际仓位
+                          </span>
+                        </div>
+                      </div>
+                      <dl className="comparison-record-meta">
+                        <div>
+                          <dt>偏差</dt>
+                          <dd className="num">
+                            {row.isLocked ? (
+                              <span className="unavailable-value">不适用</span>
+                            ) : unavailable || row.delta === null ? (
+                              <span className="unavailable-value">不可用</span>
+                            ) : (
+                              formatSigned(row.delta)
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>状态 / 标记</dt>
+                          <dd>{rowStatusLabel(row)}</dd>
+                        </div>
+                      </dl>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
         </>
       ) : null}

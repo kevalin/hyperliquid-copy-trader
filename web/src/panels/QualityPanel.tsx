@@ -26,6 +26,21 @@ function formatSlippage(value: number | null): string {
   return `${value.toFixed(2)} bps`;
 }
 
+function taskStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "paused":
+      return "已暂停";
+    case "closing":
+      return "平仓中";
+    case "stopped":
+      return "已停止";
+    default:
+      return status;
+  }
+}
+
 export function QualityPanel({ tasks, onGoToTasks }: QualityPanelProps) {
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
   const [quality, setQuality] = useState<QualityView | null>(null);
@@ -159,7 +174,7 @@ export function QualityPanel({ tasks, onGoToTasks }: QualityPanelProps) {
           </div>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => {
               if (selectedTaskId !== null) {
                 void loadQuality(selectedTaskId, "refresh");
@@ -222,84 +237,93 @@ export function QualityPanel({ tasks, onGoToTasks }: QualityPanelProps) {
             </Alert>
           ) : null}
 
-          <div className="metric-grid">
-            <div className="metric">
-              <span className="metric-label">成交率</span>
-              <span className="metric-value">
-                {formatFillRate(quality.fillRate)}
-              </span>
-              <span className="metric-sub">
-                成交 {quality.filledCount + quality.partialCount} / 下单{" "}
-                {quality.orderAttempts}
-              </span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">样本数</span>
-              <span className="metric-value">{quality.sampleSize}</span>
-              <span className="metric-sub">
-                跳过 {quality.skippedCount} 条（不计入成交率分母）
-              </span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">平均滑点</span>
-              <span className="metric-value">
-                {formatSlippage(quality.avgSlippageBps)}
-              </span>
-              <span className="metric-sub">仅统计非空滑点样本</span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">平均延迟</span>
-              <span className="metric-value">
-                {formatLatency(quality.avgLatencyMs)}
-              </span>
-              <span className="metric-sub">
-                成交 {quality.filledCount} · 部分 {quality.partialCount} · 失败{" "}
-                {quality.failedCount}
-              </span>
-            </div>
+          <div className="quality-groups">
+            <section
+              className="quality-group"
+              aria-labelledby="quality-exec-heading"
+            >
+              <h2 id="quality-exec-heading" className="quality-group-title">
+                执行结果
+              </h2>
+              <div className="metric-grid quality-metrics quality-exec-grid">
+                <div className="metric metric-primary">
+                  <span className="metric-label">成交率</span>
+                  <span className="metric-value metric-value-primary">
+                    {formatFillRate(quality.fillRate)}
+                  </span>
+                  <span className="metric-sub">
+                    成交 {quality.filledCount + quality.partialCount} / 下单{" "}
+                    {quality.orderAttempts}
+                  </span>
+                </div>
+                <div className="metric">
+                  <span className="metric-label">样本数</span>
+                  <span className="metric-value">{quality.sampleSize}</span>
+                  <span className="metric-sub">
+                    跳过 {quality.skippedCount} 条（不计入成交率分母）
+                  </span>
+                </div>
+                <div className="metric">
+                  <span className="metric-label">成交 / 失败 / 跳过</span>
+                  <span className="metric-value metric-value-small">
+                    成交 {quality.filledCount} · 部分 {quality.partialCount} · 失败{" "}
+                    {quality.failedCount}
+                  </span>
+                  <span className="metric-sub">
+                    跳过 {quality.skippedCount} 条不计入成交率
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            <section
+              className="quality-group"
+              aria-labelledby="quality-fill-heading"
+            >
+              <h2 id="quality-fill-heading" className="quality-group-title">
+                成交质量
+              </h2>
+              <div className="metric-grid quality-metrics quality-fill-grid">
+                <div className="metric">
+                  <span className="metric-label">平均滑点</span>
+                  <span className="metric-value">
+                    {formatSlippage(quality.avgSlippageBps)}
+                  </span>
+                  <span className="metric-sub">仅统计非空滑点样本</span>
+                </div>
+                <div className="metric">
+                  <span className="metric-label">平均延迟</span>
+                  <span className="metric-value">
+                    {formatLatency(quality.avgLatencyMs)}
+                  </span>
+                  <span className="metric-sub">平均单次执行延迟</span>
+                </div>
+                <div className="metric">
+                  <span className="metric-label">P50 延迟</span>
+                  <span className="metric-value">
+                    {formatLatency(quality.p50LatencyMs)}
+                  </span>
+                  <span className="metric-sub">最近秩 50% 分位</span>
+                </div>
+                <div className="metric">
+                  <span className="metric-label">P95 延迟</span>
+                  <span className="metric-value">
+                    {formatLatency(quality.p95LatencyMs)}
+                  </span>
+                  <span className="metric-sub">最近秩 95% 分位</span>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <div className="metric-grid">
-            <div className="metric">
-              <span className="metric-label">P50 延迟</span>
-              <span className="metric-value">
-                {formatLatency(quality.p50LatencyMs)}
-              </span>
-              <span className="metric-sub">最近秩 50% 分位</span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">P95 延迟</span>
-              <span className="metric-value">
-                {formatLatency(quality.p95LatencyMs)}
-              </span>
-              <span className="metric-sub">最近秩 95% 分位</span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">最近日志时间</span>
-              <span className="metric-value metric-value-small">
-                {formatDateTime(quality.latestLogAt)}
-              </span>
-              <span className="metric-sub">
-                窗口开始 {formatDateTime(quality.windowStart)}
-              </span>
-            </div>
-            <div className="metric">
-              <span className="metric-label">统计刷新时间</span>
-              <span className="metric-value metric-value-small">
-                {formatDateTime(quality.updatedAt)}
-              </span>
-              <span className="metric-sub">
-                {qualityTask
-                  ? `任务 #${qualityTask.id} · ${qualityTask.walletName}`
-                  : `任务 #${quality.taskId}`}
-              </span>
-            </div>
-          </div>
-
-          <p className="updated-line">
+          <p className="updated-line quality-meta">
             统计范围：{formatDateTime(quality.windowStart)} 至{" "}
-            {formatDateTime(quality.windowEnd)}
-            {qualityTask ? ` · 当前任务状态：${qualityTask.status}` : ""}
+            {formatDateTime(quality.windowEnd)} · 最近日志时间：{" "}
+            {formatDateTime(quality.latestLogAt)} · 统计刷新时间：{" "}
+            {formatDateTime(quality.updatedAt)}
+            {qualityTask
+              ? ` · 任务 #${qualityTask.id} · ${qualityTask.walletName} · 当前任务状态：${taskStatusLabel(qualityTask.status)}`
+              : ` · 任务 #${quality.taskId}`}
           </p>
         </>
       ) : null}

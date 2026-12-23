@@ -56,6 +56,8 @@ export function App() {
   const [killError, setKillError] = useState<string | null>(null);
   const [killResult, setKillResult] = useState<KillAllResult | null>(null);
   const killCancelRef = useRef<HTMLButtonElement | null>(null);
+  const killTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const killDialogRef = useRef<HTMLDivElement | null>(null);
   const activeTasks = tasks.filter(
     (task) => task.status === "running" || task.status === "paused",
   );
@@ -122,10 +124,63 @@ export function App() {
     if (!killOpen) {
       return;
     }
+    const active = document.activeElement;
+    const opener =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+        ? active
+        : killTriggerRef.current;
     killCancelRef.current?.focus();
+    return () => {
+      const target =
+        opener && document.contains(opener) ? opener : killTriggerRef.current;
+      target?.focus();
+    };
+  }, [killOpen]);
+
+  useEffect(() => {
+    if (!killOpen) {
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !killBusy) {
-        setKillOpen(false);
+      if (event.key === "Escape") {
+        if (!killBusy) {
+          event.preventDefault();
+          setKillOpen(false);
+        }
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const dialog = killDialogRef.current;
+      if (!dialog) {
+        return;
+      }
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      if (event.shiftKey) {
+        if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -177,8 +232,9 @@ export function App() {
               <p className="brand-subtitle">个人版永续合约跟单 · 本地运行</p>
             </div>
           </div>
-          <div className="topbar-right">
+          <div className="topbar-actions">
             <button
+              ref={killTriggerRef}
               type="button"
               className="btn btn-danger btn-sm topbar-emergency"
               onClick={openKillDialog}
@@ -197,23 +253,23 @@ export function App() {
                   ? "服务离线"
                   : "检查中"}
             </span>
-            <nav className="nav" aria-label="控制台导航" role="tablist">
-              {TABS.map((item) => (
-                <button
-                  key={item.id}
-                  id={`tab-${item.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === item.id}
-                  aria-controls={`panel-${item.id}`}
-                  className={tab === item.id ? "nav-tab nav-tab-active" : "nav-tab"}
-                  onClick={() => setTab(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
           </div>
+          <nav className="nav" aria-label="控制台导航" role="tablist">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                id={`tab-${item.id}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                aria-controls={`panel-${item.id}`}
+                className={tab === item.id ? "nav-tab nav-tab-active" : "nav-tab"}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
         </div>
       </header>
 
@@ -298,7 +354,6 @@ export function App() {
               loading={referenceLoading}
               refreshReference={refreshReference}
               onGoToWallets={() => setTab("wallets")}
-              onOpenKillAll={openKillDialog}
             />
           ) : null}
           {tab === "dashboard" ? (
@@ -338,11 +393,13 @@ export function App() {
           }}
         >
           <div
+            ref={killDialogRef}
             className="modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="kill-dialog-title"
             aria-describedby="kill-dialog-description"
+            tabIndex={-1}
           >
             <div className="modal-heading">
               <h2 id="kill-dialog-title" className="modal-title">
