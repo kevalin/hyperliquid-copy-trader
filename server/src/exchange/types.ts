@@ -70,6 +70,17 @@ export interface FillData {
   readonly cloid: Cloid | null;
 }
 
+export interface LeaderLeverage {
+  readonly leverage: number;
+  readonly isCross: boolean;
+}
+
+export interface LeaderPositionSnapshot {
+  readonly time: number;
+  readonly positions: Record<string, string>;
+  readonly leverages: Record<string, LeaderLeverage>;
+}
+
 export interface WalletRoleResult {
   readonly kind: "master" | "subaccount";
   readonly address: Address;
@@ -131,9 +142,7 @@ export interface ExchangePort {
     address: string,
     privateKey: string,
   ): Promise<WalletRoleResult>;
-  getLeaderPositions(
-    leaderAddress: string,
-  ): Promise<{ readonly time: number; readonly positions: Record<string, string> }>;
+  getLeaderPositions(leaderAddress: string): Promise<LeaderPositionSnapshot>;
   getAccountState(address: string): Promise<AccountState>;
   getUserAbstraction(address: string): Promise<UserAbstraction>;
   getSpotState(address: string): Promise<SpotState>;

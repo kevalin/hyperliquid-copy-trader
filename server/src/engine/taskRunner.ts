@@ -1,0 +1,842 @@
+import { Decimal } from "decimal.js";
+
+import {
+  planRebalance,
+  type RebalancePlan,
+} from "../calculator.js";
+import type { AppDatabase } from "../db/index.js";
+import type {
+  ExchangePort,
+  LeaderPositionSnapshot,
+  MarketMeta,
+  OrderFailureKind,
+  WalletSigner,
+} from "../exchange/types.js";
+import {
+  CoinSetManager,
+  type CopyMode,
+} from "./coinSets.js";
+import { ExecutionLogWriter } from "./executionLogs.js";
+import { computeLatencyMs } from "./latency.js";
+import {
+  OrderBackoff,
+} from "./orderBackoff.js";
+import {
+  ActiveIntentExistsError,
+  OrderIntentManager,
+  type OrderIntent,
+} from "./orderIntents.js";
+import {
+  WalletScheduler,
+  isReductionLeg,
+  type SchedulerLeg,
+} from "./walletScheduler.js";
+
+export interface MarketDataSource {
+  getMarketContext(coin: string): Promise<{
+    readonly meta: MarketMeta;
+    readonly markPx: string;
+    readonly midPx: string;
+  }>;
+}
+
+export interface TaskRunnerDeps {
+  readonly db: AppDatabase;
+  readonly taskId: number;
+  readonly exchange: ExchangePort;
+  readonly market: MarketDataSource;
+  readonly signerForWallet: (walletId: number) => Promise<WalletSigner>;
+  readonly now?: (() => number) | undefined;
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  readonly settlePollMs?: number | undefined;
+  readonly settleTimeoutMs?: number | undefined;
+  readonly backoff?: OrderBackoff | undefined;
+}
+
+export interface RunReconcileOptions {
+  readonly triggerSource: string;
+  readonly bypassBackoff?: boolean | undefined;
+  readonly triggeredAt?: number | undefined;
+}
+
+export interface ReconcileOutcome {
+  readonly status: "completed" | "aborted" | "not_running";
+  readonly submitted: number;
+  readonly reason?: string;
+  readonly followed?: string[];
+  readonly locked?: string[];
+}
+
+interface TaskRow {
+  readonly id: number;
+  readonly wallet_id: number;
+  readonly wallet_name: string;
+  readonly leader_address: string;
+  readonly mode: CopyMode;
+  readonly ratio: string;
+  readonly max_notional_usd: string;
+  readonly max_leverage: number;
+  readonly max_slippage: string;
+  readonly status: string;
+  readonly lock_baseline_ts: number | null;
+}
+
+interface MarketContext {
+  readonly meta: MarketMeta;
+  readonly markPx: string;
+  readonly midPx: string;
+}
+
+interface RoundContext {
+  readonly task: TaskRow;
+  readonly signer: WalletSigner;
+  readonly leader: LeaderPositionSnapshot;
+  readonly followerPositions: Record<string, string>;
+  readonly marketByCoin: Map<string, MarketContext>;
+  readonly bypassBackoff: boolean;
+  readonly triggerSource: string;
+  readonly triggeredAt: number;
+  submitted: number;
+}
+
+function safeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function positionsToMap(positions: ReadonlyArray<{ coin: string; szi: string }>): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const position of positions) {
+    if (position.coin) {
+      map[position.coin] = position.szi;
+    }
+  }
+  return map;
+}
+
+function computeSlippageBps(
+  side: "buy" | "sell",
+  avgFillPx: string | null,
+  referencePx: string | undefined,
+): string | null {
+  if (!avgFillPx || !referencePx) {
+    return null;
+  }
+  try {
+    const avg = new Decimal(avgFillPx);
+    const reference = new Decimal(referencePx);
+    if (!avg.isFinite() || !reference.isFinite() || !reference.gt(0)) {
+      return null;
+    }
+    const diff =
+      side === "buy" ? avg.minus(reference) : reference.minus(avg);
+    return diff.div(reference).times(10_000).toFixed(2);
+  } catch {
+    return null;
+  }
+}
+
+export function backoffKey(walletId: number, coin: string): string {
+  return `${walletId}:${coin}`;
+}
+
+/**
+ * Runs state-convergent reconcile rounds for one copy task.
+ * Rounds on the same task are serialized; different tasks/wallets are
+ * independent and can run in parallel.
+ */
+export class TaskRunner {
+  readonly coinSets: CoinSetManager;
+  readonly intents: OrderIntentManager;
+  readonly backoff: OrderBackoff;
+
+  private readonly db: AppDatabase;
+  private readonly taskId: number;
+  private readonly exchange: ExchangePort;
+  private readonly market: MarketDataSource;
+  private readonly signerForWallet: (walletId: number) => Promise<WalletSigner>;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly settlePollMs: number;
+  private readonly settleTimeoutMs: number;
+  private readonly logs: ExecutionLogWriter;
+  private readonly scheduler: WalletScheduler;
+  private activeRound: RoundContext | null = null;
+  private chain: Promise<void> = Promise.resolve();
+
+  constructor(deps: TaskRunnerDeps) {
+    this.db = deps.db;
+    this.taskId = deps.taskId;
+    this.exchange = deps.exchange;
+    this.market = deps.market;
+    this.signerForWallet = deps.signerForWallet;
+    this.now = deps.now ?? (() => Date.now());
+    this.sleep =
+      deps.sleep ??
+      ((ms) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        }));
+    this.settlePollMs = deps.settlePollMs ?? 150;
+    this.settleTimeoutMs = deps.settleTimeoutMs ?? 5_000;
+    this.logs = new ExecutionLogWriter(this.db, this.now);
+    this.coinSets = new CoinSetManager({ db: this.db, now: this.now });
+    this.intents = new OrderIntentManager({
+      db: this.db,
+      exchange: this.exchange,
+      signerForWallet: this.signerForWallet,
+      now: this.now,
+    });
+    this.backoff =
+      deps.backoff ?? new OrderBackoff({ now: this.now });
+    this.scheduler = new WalletScheduler({
+      executeLeg: (leg) => this.executeLeg(leg),
+      replanIncrease: (leg) => this.replanIncrease(leg),
+      onDiscard: (leg, reason) => {
+        if (this.activeRound) {
+          this.logSkipLeg(this.activeRound, leg, `discarded_${reason}`);
+        }
+      },
+      onError: (error, leg) => {
+        if (this.activeRound) {
+          this.logSkipLeg(
+            this.activeRound,
+            leg,
+            `execution_error: ${safeError(error)}`,
+          );
+        }
+      },
+      onSkipped: (leg, reason) => {
+        if (this.activeRound) {
+          this.logSkipLeg(this.activeRound, leg, reason);
+        }
+      },
+    });
+  }
+
+  pause(): void {
+    this.scheduler.pause();
+  }
+
+  resume(): void {
+    this.scheduler.resume();
+  }
+
+  close(): void {
+    this.scheduler.close();
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.scheduler.waitForIdle();
+  }
+
+  runReconcile(options: RunReconcileOptions): Promise<ReconcileOutcome> {
+    const run = this.chain.then(
+      () => this.doReconcile(options),
+      () => this.doReconcile(options),
+    );
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async doReconcile(
+    options: RunReconcileOptions,
+  ): Promise<ReconcileOutcome> {
+    const task = this.loadTask();
+    if (!task || task.status !== "running") {
+      return { status: "not_running", submitted: 0 };
+    }
+
+    let leader: LeaderPositionSnapshot;
+    try {
+      leader = await this.exchange.getLeaderPositions(task.leader_address);
+    } catch (error) {
+      this.logAbort(task, options.triggerSource, `leader_fetch_failed: ${safeError(error)}`);
+      return { status: "aborted", submitted: 0, reason: "leader_fetch_failed" };
+    }
+
+    let signer: WalletSigner;
+    try {
+      signer = await this.signerForWallet(task.wallet_id);
+    } catch (error) {
+      this.logAbort(task, options.triggerSource, `signer_unavailable: ${safeError(error)}`);
+      return { status: "aborted", submitted: 0, reason: "signer_unavailable" };
+    }
+
+    let account;
+    try {
+      account = await this.exchange.getAccountState(signer.address);
+    } catch (error) {
+      this.logAbort(task, options.triggerSource, `follower_fetch_failed: ${safeError(error)}`);
+      return { status: "aborted", submitted: 0, reason: "follower_fetch_failed" };
+    }
+
+    // Re-check after asynchronous reads so a concurrent stop/pause wins.
+    const currentTask = this.loadTask();
+    if (!currentTask || currentTask.status !== "running") {
+      return { status: "not_running", submitted: 0 };
+    }
+    const followerPositions = positionsToMap(account.positions);
+
+    let sets;
+    try {
+      sets = this.coinSets.reconcile(
+        task.id,
+        leader.positions,
+        followerPositions,
+      );
+    } catch (error) {
+      this.logAbort(task, options.triggerSource, `coin_set_failed: ${safeError(error)}`);
+      return { status: "aborted", submitted: 0, reason: "coin_set_failed" };
+    }
+
+    const round: RoundContext = {
+      task,
+      signer,
+      leader,
+      followerPositions,
+      marketByCoin: new Map(),
+      bypassBackoff: options.bypassBackoff === true,
+      triggerSource: options.triggerSource,
+      triggeredAt: options.triggeredAt ?? this.now(),
+      submitted: 0,
+    };
+    this.activeRound = round;
+    try {
+      const legs: SchedulerLeg[] = [];
+      for (const coin of sets.followed) {
+        legs.push(...(await this.buildLegs(round, coin)));
+      }
+      if (legs.length > 0) {
+        this.scheduler.enqueue(legs);
+      }
+      await this.scheduler.waitForIdle();
+      return {
+        status: "completed",
+        submitted: round.submitted,
+        followed: sets.followed,
+        locked: sets.locked,
+      };
+    } catch (error) {
+      this.logAbort(task, options.triggerSource, `round_failed: ${safeError(error)}`);
+      return {
+        status: "aborted",
+        submitted: round.submitted,
+        reason: "round_failed",
+      };
+    } finally {
+      this.activeRound = null;
+    }
+  }
+
+  private async buildLegs(
+    round: RoundContext,
+    coin: string,
+  ): Promise<SchedulerLeg[]> {
+    let ctx: MarketContext;
+    try {
+      ctx = await this.market.getMarketContext(coin);
+      round.marketByCoin.set(coin, ctx);
+    } catch (error) {
+      this.logPlanSkipRaw(
+        round,
+        coin,
+        null,
+        null,
+        `market_data_unavailable: ${safeError(error)}`,
+        null,
+      );
+      return [];
+    }
+    const leaderPos = round.leader.positions[coin] ?? "0";
+    const followerPos = round.followerPositions[coin] ?? "0";
+    const plan = planRebalance({
+      coin,
+      meta: ctx.meta,
+      leaderPos,
+      followerPos,
+      markPx: ctx.markPx,
+      midPx: ctx.midPx,
+      ratio: round.task.ratio,
+      maxNotionalUsd: round.task.max_notional_usd,
+      maxSlippage: round.task.max_slippage,
+    });
+    if (plan.status === "noop") {
+      return [];
+    }
+    if (plan.status === "skip") {
+      this.logPlanSkip(round, coin, plan, ctx, plan.reason ?? "skipped");
+      return [];
+    }
+    const legs = plan.legs.map((leg) =>
+      this.toSchedulerLeg(
+        round,
+        coin,
+        plan.posBefore,
+        plan.targetPos,
+        leg,
+        round.triggeredAt,
+      ),
+    );
+    for (const skipped of plan.skippedLegs) {
+      const targetSign = new Decimal(plan.targetPos);
+      const side: "buy" | "sell" = targetSign.gt(0) ? "buy" : "sell";
+      this.logs.write({
+        taskId: round.task.id,
+        walletId: round.task.wallet_id,
+        walletName: round.task.wallet_name,
+        triggerSource: round.triggerSource,
+        coin,
+        posBefore: plan.posBefore,
+        targetPos: plan.targetPos,
+        side,
+        orderQty: null,
+        result: "skipped",
+        reason: skipped.reason,
+        leaderPx: ctx.markPx,
+        latencyMs: computeLatencyMs(round.triggeredAt, this.now()),
+        createdAt: this.now(),
+      });
+    }
+    return legs;
+  }
+
+  private toSchedulerLeg(
+    round: RoundContext,
+    coin: string,
+    posBefore: string,
+    targetPos: string,
+    leg: RebalancePlan["legs"][number],
+    triggeredAt: number,
+  ): SchedulerLeg {
+    return {
+      coin,
+      kind: leg.kind,
+      side: leg.side,
+      qty: leg.qty,
+      limitPx: leg.limitPx,
+      reduceOnly: leg.reduceOnly,
+      notionalUsd: leg.notionalUsd,
+      expectedBefore: posBefore,
+      targetPos,
+      triggerSource: round.triggerSource,
+      triggeredAt,
+    };
+  }
+
+  private async replanIncrease(
+    original: SchedulerLeg,
+  ): Promise<SchedulerLeg | null> {
+    const round = this.activeRound;
+    if (!round) {
+      return null;
+    }
+    const task = this.loadTask();
+    if (!task || task.status !== "running") {
+      this.logSkipLeg(round, original, "task_not_running");
+      return null;
+    }
+
+    let account;
+    try {
+      account = await this.exchange.getAccountState(round.signer.address);
+    } catch (error) {
+      this.logSkipLeg(
+        round,
+        original,
+        `follower_fetch_failed: ${safeError(error)}`,
+      );
+      return null;
+    }
+    const followerPositions = positionsToMap(account.positions);
+    const coin = original.coin;
+    let ctx: MarketContext;
+    try {
+      ctx = await this.market.getMarketContext(coin);
+      round.marketByCoin.set(coin, ctx);
+    } catch (error) {
+      this.logSkipLeg(
+        round,
+        original,
+        `market_data_unavailable: ${safeError(error)}`,
+      );
+      return null;
+    }
+    const plan = planRebalance({
+      coin,
+      meta: ctx.meta,
+      leaderPos: round.leader.positions[coin] ?? "0",
+      followerPos: followerPositions[coin] ?? "0",
+      markPx: ctx.markPx,
+      midPx: ctx.midPx,
+      ratio: task.ratio,
+      maxNotionalUsd: task.max_notional_usd,
+      maxSlippage: task.max_slippage,
+    });
+    if (plan.status === "noop") {
+      this.logSkipLeg(round, original, "replan_noop");
+      return null;
+    }
+    if (plan.status === "skip") {
+      this.logPlanSkip(round, coin, plan, ctx, plan.reason ?? "skipped");
+      return null;
+    }
+    const firstLeg = plan.legs[0];
+    if (!firstLeg) {
+      return null;
+    }
+    return this.toSchedulerLeg(
+      round,
+      coin,
+      plan.posBefore,
+      plan.targetPos,
+      firstLeg,
+      original.triggeredAt ?? round.triggeredAt,
+    );
+  }
+
+  private async executeLeg(leg: SchedulerLeg): Promise<void> {
+    const round = this.activeRound;
+    if (!round) {
+      return;
+    }
+    const task = this.loadTask();
+    if (!task || task.status !== "running") {
+      this.logSkipLeg(round, leg, "task_not_running");
+      return;
+    }
+
+    const reduction = isReductionLeg(leg);
+    const key = backoffKey(task.wallet_id, leg.coin);
+    if (!reduction) {
+      if (
+        this.backoff.isBlocked(key, {
+          bypass: round.bypassBackoff,
+          reduceOnly: false,
+        })
+      ) {
+        this.logSkipLeg(round, leg, "backoff_active");
+        return;
+      }
+      if (leg.kind === "open" || leg.kind === "flip_open") {
+        const synced = await this.syncLeverage(round, leg);
+        if (!synced) {
+          return;
+        }
+      }
+    }
+
+    let intent: OrderIntent;
+    try {
+      intent = await this.intents.submitNew({
+        taskId: task.id,
+        walletId: task.wallet_id,
+        coin: leg.coin,
+        kind: leg.kind,
+        triggerSource: leg.triggerSource || round.triggerSource,
+        side: leg.side,
+        qty: leg.qty,
+        limitPx: leg.limitPx,
+        reduceOnly: leg.reduceOnly,
+        expectedBefore: leg.expectedBefore,
+        targetPos: leg.targetPos,
+      });
+    } catch (error) {
+      if (error instanceof ActiveIntentExistsError) {
+        this.logSkipLeg(round, leg, "active_intent");
+        return;
+      }
+      this.logSkipLeg(
+        round,
+        leg,
+        `order_submit_failed: ${safeError(error)}`,
+      );
+      return;
+    }
+    round.submitted += 1;
+    const finalIntent = await this.waitForSettlement(intent);
+    const ctx = round.marketByCoin.get(leg.coin);
+    const latencyMs = computeLatencyMs(
+      leg.triggeredAt ?? round.triggeredAt,
+      finalIntent.submittedAt ?? this.now(),
+    );
+    const base = {
+      taskId: task.id,
+      walletId: task.wallet_id,
+      walletName: task.wallet_name,
+      triggerSource: leg.triggerSource || round.triggerSource,
+      coin: leg.coin,
+      posBefore: leg.expectedBefore,
+      targetPos: leg.targetPos,
+      side: leg.side,
+      orderQty: leg.qty,
+      leaderPx: ctx?.markPx ?? null,
+      latencyMs,
+      cloid: finalIntent.cloid,
+      createdAt: this.now(),
+    };
+
+    if (finalIntent.status === "settled" || finalIntent.status === "acked") {
+      let result: "filled" | "partial" = "filled";
+      try {
+        const filled = new Decimal(finalIntent.filledQty ?? "0");
+        if (filled.lt(leg.qty)) {
+          result = "partial";
+        }
+      } catch {
+        result = "partial";
+      }
+      this.logs.write({
+        ...base,
+        result,
+        reason:
+          finalIntent.status === "acked"
+            ? "awaiting_position_confirmation"
+            : null,
+        avgFillPx: finalIntent.avgFillPx,
+        slippageBps: computeSlippageBps(
+          leg.side,
+          finalIntent.avgFillPx,
+          ctx?.midPx,
+        ),
+      });
+      this.backoff.clear(key);
+      return;
+    }
+
+    if (finalIntent.status === "rejected") {
+      this.logs.write({
+        ...base,
+        result: "failed",
+        reason: finalIntent.lastError ?? "rejected",
+      });
+      if (!reduction) {
+        const failureKind: OrderFailureKind | null = finalIntent.failureKind;
+        this.backoff.recordFailure(key, {
+          status: finalIntent.status,
+          failureKind,
+          reduceOnly: false,
+          error: finalIntent.lastError,
+        });
+      }
+      return;
+    }
+
+    this.logs.write({
+      ...base,
+      result: "failed",
+      reason: finalIntent.lastError ?? "order_status_unknown",
+    });
+  }
+
+  private async waitForSettlement(intent: OrderIntent): Promise<OrderIntent> {
+    let current = intent;
+    if (current.status !== "acked") {
+      return current;
+    }
+    const deadline = this.now() + this.settleTimeoutMs;
+    while (true) {
+      const result = await this.intents.settleAcked(current.id);
+      if (result.settled) {
+        return result.intent;
+      }
+      current = result.intent;
+      if (current.status !== "acked") {
+        return current;
+      }
+      if (this.now() >= deadline) {
+        return current;
+      }
+      await this.sleep(this.settlePollMs);
+    }
+  }
+
+  private async syncLeverage(
+    round: RoundContext,
+    leg: SchedulerLeg,
+  ): Promise<boolean> {
+    const ctx = await this.getMarket(round, leg.coin);
+    if (!ctx) {
+      return false;
+    }
+    const info = round.leader.leverages[leg.coin];
+    const leaderIsCross = info?.isCross ?? true;
+    const leaderLeverage = info?.leverage ?? round.task.max_leverage;
+    const leverage = Math.max(
+      1,
+      Math.floor(
+        Math.min(leaderLeverage, round.task.max_leverage, ctx.meta.maxLeverage),
+      ),
+    );
+    try {
+      await this.exchange.updateLeverage(
+        round.signer,
+        leg.coin,
+        leverage,
+        leaderIsCross,
+      );
+      return true;
+    } catch {
+      // A manual open order can block switching margin mode. Fall back to
+      // updating leverage in the follower's current mode once.
+      let fallbackIsCross = leaderIsCross;
+      try {
+        const account = await this.exchange.getAccountState(round.signer.address);
+        const position = account.positions.find((p) => p.coin === leg.coin);
+        if (position) {
+          fallbackIsCross = position.leverageType === "cross";
+        }
+      } catch {
+        // ignore fallback read failure and retry with leader mode
+      }
+      try {
+        await this.exchange.updateLeverage(
+          round.signer,
+          leg.coin,
+          leverage,
+          fallbackIsCross,
+        );
+        return true;
+      } catch (error) {
+        this.logSkipLeg(
+          round,
+          leg,
+          `leverage_sync_failed: ${safeError(error)}`,
+        );
+        return false;
+      }
+    }
+  }
+
+  private async getMarket(
+    round: RoundContext,
+    coin: string,
+  ): Promise<MarketContext | null> {
+    const cached = round.marketByCoin.get(coin);
+    if (cached) {
+      return cached;
+    }
+    try {
+      const ctx = await this.market.getMarketContext(coin);
+      round.marketByCoin.set(coin, ctx);
+      return ctx;
+    } catch (error) {
+      this.logPlanSkipRaw(
+        round,
+        coin,
+        null,
+        null,
+        `market_data_unavailable: ${safeError(error)}`,
+        null,
+      );
+      return null;
+    }
+  }
+
+  private logPlanSkip(
+    round: RoundContext,
+    coin: string,
+    plan: RebalancePlan,
+    ctx: MarketContext,
+    reason: string,
+  ): void {
+    this.logs.write({
+      taskId: round.task.id,
+      walletId: round.task.wallet_id,
+      walletName: round.task.wallet_name,
+      triggerSource: round.triggerSource,
+      coin,
+      posBefore: plan.posBefore,
+      targetPos: plan.targetPos,
+      result: "skipped",
+      reason,
+      leaderPx: ctx.markPx,
+      latencyMs: computeLatencyMs(round.triggeredAt, this.now()),
+      createdAt: this.now(),
+    });
+  }
+
+  private logPlanSkipRaw(
+    round: RoundContext,
+    coin: string,
+    posBefore: string | null,
+    targetPos: string | null,
+    reason: string,
+    leaderPx: string | null,
+  ): void {
+    this.logs.write({
+      taskId: round.task.id,
+      walletId: round.task.wallet_id,
+      walletName: round.task.wallet_name,
+      triggerSource: round.triggerSource,
+      coin,
+      posBefore,
+      targetPos,
+      result: "skipped",
+      reason,
+      leaderPx,
+      latencyMs: computeLatencyMs(round.triggeredAt, this.now()),
+      createdAt: this.now(),
+    });
+  }
+
+  private logSkipLeg(
+    round: RoundContext,
+    leg: SchedulerLeg,
+    reason: string,
+  ): void {
+    const ctx = round.marketByCoin.get(leg.coin);
+    this.logs.write({
+      taskId: round.task.id,
+      walletId: round.task.wallet_id,
+      walletName: round.task.wallet_name,
+      triggerSource: leg.triggerSource || round.triggerSource,
+      coin: leg.coin,
+      posBefore: leg.expectedBefore,
+      targetPos: leg.targetPos,
+      side: leg.side,
+      orderQty: leg.qty,
+      result: "skipped",
+      reason,
+      leaderPx: ctx?.markPx ?? null,
+      latencyMs: computeLatencyMs(
+        leg.triggeredAt ?? round.triggeredAt,
+        this.now(),
+      ),
+      createdAt: this.now(),
+    });
+  }
+
+  private logAbort(
+    task: TaskRow,
+    triggerSource: string,
+    reason: string,
+  ): void {
+    this.logs.write({
+      taskId: task.id,
+      walletId: task.wallet_id,
+      walletName: task.wallet_name,
+      triggerSource,
+      coin: "*",
+      result: "skipped",
+      reason,
+      createdAt: this.now(),
+    });
+  }
+
+  private loadTask(): TaskRow | null {
+    const row = this.db.raw
+      .prepare(
+        `SELECT t.id, t.wallet_id, w.name AS wallet_name, t.leader_address,
+                t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
+                t.max_slippage, t.status, t.lock_baseline_ts
+         FROM copy_tasks t
+         JOIN wallets w ON w.id = t.wallet_id
+         WHERE t.id = ?`,
+      )
+      .get(this.taskId) as TaskRow | undefined;
+    return row ?? null;
+  }
+}

@@ -331,16 +331,28 @@ export class HLAdapter implements ExchangePort {
 
   async getLeaderPositions(
     leaderAddress: string,
-  ): Promise<{ readonly time: number; readonly positions: Record<string, string> }> {
+  ): Promise<{
+    readonly time: number;
+    readonly positions: Record<string, string>;
+    readonly leverages: Record<string, { readonly leverage: number; readonly isCross: boolean }>;
+  }> {
     const user = normalizeAddress(leaderAddress);
     const raw = record(await this.info.clearinghouseState({ user })) ?? {};
     const positions: Record<string, string> = {};
+    const leverages: Record<
+      string,
+      { readonly leverage: number; readonly isCross: boolean }
+    > = {};
     for (const position of mapPositions(raw.assetPositions)) {
       if (position.coin) {
         positions[position.coin] = position.szi;
+        leverages[position.coin] = {
+          leverage: position.leverage,
+          isCross: position.leverageType === "cross",
+        };
       }
     }
-    return { time: num(raw.time, this.now()), positions };
+    return { time: num(raw.time, this.now()), positions, leverages };
   }
 
   async getAccountState(addressValue: string): Promise<AccountState> {

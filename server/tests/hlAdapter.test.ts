@@ -298,6 +298,10 @@ describe("HLAdapter account and market data mapping", () => {
     expect(await adapter.getLeaderPositions(MASTER)).toEqual({
       time: 123,
       positions: { BTC: "0.5", ETH: "-2" },
+      leverages: {
+        BTC: { leverage: 1, isCross: true },
+        ETH: { leverage: 1, isCross: true },
+      },
     });
   });
 });
