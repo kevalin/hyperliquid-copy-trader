@@ -14,6 +14,7 @@ import {
 } from "./routes/comparisonLogs.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerEmergencyRoutes } from "./routes/emergency.js";
+import { registerQualityRoutes } from "./routes/quality.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerWalletRoutes } from "./routes/wallets.js";
 
@@ -107,6 +108,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerComparisonRoutes(app, options.context.comparison);
     registerLogRoutes(app, options.context.logs);
     registerEmergencyRoutes(app, options.context.emergency);
+    registerQualityRoutes(app, options.context.quality);
   }
 
   return app;

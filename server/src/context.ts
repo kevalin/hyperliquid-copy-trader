@@ -14,6 +14,7 @@ import { DashboardService } from "./services/dashboardService.js";
 import { ComparisonService } from "./services/comparisonService.js";
 import { ExecutionLogService } from "./services/executionLogService.js";
 import { EmergencyService } from "./services/emergencyService.js";
+import { QualityService } from "./services/qualityService.js";
 
 export interface AppContextOptions {
   readonly db: AppDatabase;
@@ -40,6 +41,7 @@ export interface AppContext {
   readonly comparison: ComparisonService;
   readonly logs: ExecutionLogService;
   readonly emergency: EmergencyService;
+  readonly quality: QualityService;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -89,6 +91,10 @@ export function createAppContext(options: AppContextOptions): AppContext {
     db: options.db,
     lifecycle,
   });
+  const quality = new QualityService({
+    db: options.db,
+    now: options.now,
+  });
   return {
     db: options.db,
     exchange: options.exchange,
@@ -101,5 +107,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     comparison,
     logs,
     emergency,
+    quality,
   };
 }
