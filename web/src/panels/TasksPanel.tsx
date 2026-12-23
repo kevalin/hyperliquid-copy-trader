@@ -5,6 +5,7 @@ import {
   friendlyError,
   type CopyTask,
   type TaskMode,
+  type TaskSizingMode,
   type UpdateTaskInput,
   type Wallet,
 } from "../api";
@@ -53,6 +54,32 @@ function formatSlippage(raw: string): string {
   return `${(parsed * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 }
 
+function formatOptionalPct(raw: string | null): string {
+  if (raw === null || raw === "") {
+    return "关闭";
+  }
+  return formatSlippage(raw);
+}
+
+function parseCoinListInput(value: string): string[] | null {
+  const items = value
+    .split(/[\s,，]+/)
+    .map((item) => item.trim().toUpperCase())
+    .filter((item) => item.length > 0);
+  if (items.length === 0) {
+    return null;
+  }
+  return [...new Set(items)];
+}
+
+function formatCoinList(value: string[] | null): string {
+  return value && value.length > 0 ? value.join(", ") : "不限";
+}
+
+function formatOptionalThresholdInput(raw: string | null): string {
+  return raw ?? "";
+}
+
 export function TasksPanel({
   wallets,
   tasks,
@@ -69,6 +96,12 @@ export function TasksPanel({
   const [maxNotionalUsd, setMaxNotionalUsd] = useState("1000");
   const [maxLeverage, setMaxLeverage] = useState("5");
   const [maxSlippage, setMaxSlippage] = useState("0.01");
+  const [sizingMode, setSizingMode] = useState<TaskSizingMode>("fixed_ratio");
+  const [maxTotalNotionalUsd, setMaxTotalNotionalUsd] = useState("");
+  const [coinWhitelist, setCoinWhitelist] = useState("");
+  const [coinBlacklist, setCoinBlacklist] = useState("");
+  const [maxPriceDriftPct, setMaxPriceDriftPct] = useState("");
+  const [maxDrawdownPct, setMaxDrawdownPct] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +123,12 @@ export function TasksPanel({
     setMaxNotionalUsd("1000");
     setMaxLeverage("5");
     setMaxSlippage("0.01");
+    setSizingMode("fixed_ratio");
+    setMaxTotalNotionalUsd("");
+    setCoinWhitelist("");
+    setCoinBlacklist("");
+    setMaxPriceDriftPct("");
+    setMaxDrawdownPct("");
     setError(null);
     setNotice(null);
     setConfirmCloseId(null);
@@ -105,6 +144,12 @@ export function TasksPanel({
     setMaxNotionalUsd(task.maxNotionalUsd);
     setMaxLeverage(String(task.maxLeverage));
     setMaxSlippage(task.maxSlippage);
+    setSizingMode(task.sizingMode);
+    setMaxTotalNotionalUsd(task.maxTotalNotionalUsd ?? "");
+    setCoinWhitelist(task.coinWhitelist?.join(", ") ?? "");
+    setCoinBlacklist(task.coinBlacklist?.join(", ") ?? "");
+    setMaxPriceDriftPct(formatOptionalThresholdInput(task.maxPriceDriftPct));
+    setMaxDrawdownPct(formatOptionalThresholdInput(task.maxDrawdownPct));
     setError(null);
     setNotice(null);
     setConfirmCloseId(null);
@@ -130,6 +175,14 @@ export function TasksPanel({
     }
     setBusy(true);
     try {
+      const riskFields = {
+        sizingMode,
+        maxTotalNotionalUsd: maxTotalNotionalUsd.trim() || null,
+        coinWhitelist: parseCoinListInput(coinWhitelist),
+        coinBlacklist: parseCoinListInput(coinBlacklist),
+        maxPriceDriftPct: maxPriceDriftPct.trim() || null,
+        maxDrawdownPct: maxDrawdownPct.trim() || null,
+      };
       if (formMode === "create") {
         await api.createTask({
           walletId: Number(walletId),
@@ -139,6 +192,7 @@ export function TasksPanel({
           maxNotionalUsd: maxNotionalUsd.trim(),
           maxLeverage: maxLeverage.trim(),
           maxSlippage: maxSlippage.trim(),
+          ...riskFields,
         });
         setNotice("跟单任务已创建，当前为停止状态，可点击「启动」开始跟单。");
       } else if (editing) {
@@ -149,6 +203,7 @@ export function TasksPanel({
           maxNotionalUsd: maxNotionalUsd.trim(),
           maxLeverage: maxLeverage.trim(),
           maxSlippage: maxSlippage.trim(),
+          ...riskFields,
         };
         await api.updateTask(editing.id, payload);
         setNotice(
@@ -332,7 +387,11 @@ export function TasksPanel({
                 disabled={busy}
                 required
               />
-              <span className="hint">必须大于 0，例如 1 表示 1:1。</span>
+              <span className="hint">
+                {sizingMode === "equity_ratio"
+                  ? "净值比例模式的风险系数，必须大于 0；实际比例随两类账户净值变化。"
+                  : "必须大于 0，例如 1 表示 1:1。"}
+              </span>
             </div>
             <div className="field">
               <label htmlFor="task-notional">单币种名义上限 (USD)</label>
@@ -372,6 +431,89 @@ export function TasksPanel({
                 required
               />
               <span className="hint">[0, 1) 之间的小数，0.01 表示 1%。</span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-sizing-mode">仓位模式</label>
+              <select
+                id="task-sizing-mode"
+                name="sizingMode"
+                value={sizingMode}
+                onChange={(event) =>
+                  setSizingMode(event.target.value as TaskSizingMode)
+                }
+                disabled={busy}
+              >
+                <option value="fixed_ratio">固定比例（fixed_ratio）</option>
+                <option value="equity_ratio">按净值比例（equity_ratio）</option>
+              </select>
+              <span className="hint">
+                净值比例模式用 Follower/Leader 净值 × 风险系数动态算比例。
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-total-notional">单钱包总敞口上限 (USD)</label>
+              <input
+                id="task-total-notional"
+                name="maxTotalNotionalUsd"
+                inputMode="decimal"
+                value={maxTotalNotionalUsd}
+                onChange={(event) => setMaxTotalNotionalUsd(event.target.value)}
+                placeholder="留空表示不限"
+                disabled={busy}
+              />
+              <span className="hint">低于 10 USD 或非法数值会被拒绝；减仓不受限。</span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-coin-whitelist">币种白名单</label>
+              <input
+                id="task-coin-whitelist"
+                name="coinWhitelist"
+                className="mono"
+                value={coinWhitelist}
+                onChange={(event) => setCoinWhitelist(event.target.value)}
+                placeholder="例如 BTC, ETH（留空不限）"
+                disabled={busy}
+              />
+              <span className="hint">仅允许这些币种开/加仓，逗号或空格分隔。</span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-coin-blacklist">币种黑名单</label>
+              <input
+                id="task-coin-blacklist"
+                name="coinBlacklist"
+                className="mono"
+                value={coinBlacklist}
+                onChange={(event) => setCoinBlacklist(event.target.value)}
+                placeholder="例如 SOL（黑名单优先）"
+                disabled={busy}
+              />
+              <span className="hint">被排除币种只允许减仓/平仓，不新开仓。</span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-price-drift">防追高偏离阈值</label>
+              <input
+                id="task-price-drift"
+                name="maxPriceDriftPct"
+                inputMode="decimal"
+                value={maxPriceDriftPct}
+                onChange={(event) => setMaxPriceDriftPct(event.target.value)}
+                placeholder="例如 0.01 表示 1%"
+                disabled={busy}
+              />
+              <span className="hint">[0, 1) 小数；留空关闭。盘口中价相对 Leader 成交价不利偏移超阈值时跳过增加风险单。</span>
+            </div>
+            <div className="field">
+              <label htmlFor="task-max-drawdown">最大回撤熔断阈值</label>
+              <input
+                id="task-max-drawdown"
+                name="maxDrawdownPct"
+                inputMode="decimal"
+                value={maxDrawdownPct}
+                onChange={(event) => setMaxDrawdownPct(event.target.value)}
+                placeholder="例如 0.15 表示 15%"
+                disabled={busy}
+              />
+              <span className="hint">(0, 1) 小数；留空关闭。按运行期净值高水位触发自动停止并平仓。</span>
             </div>
           </div>
           {error ? <Alert tone="error">{error}</Alert> : null}
@@ -434,11 +576,11 @@ export function TasksPanel({
 
                 <dl className="task-metrics">
                   <div>
-                    <dt>跟单比例</dt>
+                    <dt>{task.sizingMode === "equity_ratio" ? "风险系数" : "跟单比例"}</dt>
                     <dd>{task.ratio}</dd>
                   </div>
                   <div>
-                    <dt>名义上限</dt>
+                    <dt>名义上限（单币）</dt>
                     <dd>{formatUsd(task.maxNotionalUsd)}</dd>
                   </div>
                   <div>
@@ -454,6 +596,47 @@ export function TasksPanel({
                     <dd>{formatDateTime(task.updatedAt)}</dd>
                   </div>
                 </dl>
+
+                {task.sizingMode === "equity_ratio" ||
+                task.maxTotalNotionalUsd !== null ||
+                task.coinWhitelist !== null ||
+                task.coinBlacklist !== null ||
+                task.maxPriceDriftPct !== null ||
+                task.maxDrawdownPct !== null ? (
+                  <div className="risk-summary" aria-label="V2 实盘风控配置">
+                    {task.sizingMode === "equity_ratio" ? (
+                      <span className="risk-chip">净值比例</span>
+                    ) : null}
+                    {task.maxTotalNotionalUsd !== null ? (
+                      <span className="risk-chip">
+                        总敞口上限 {formatUsd(task.maxTotalNotionalUsd)}
+                      </span>
+                    ) : null}
+                    {task.coinWhitelist !== null ? (
+                      <span className="risk-chip">
+                        白名单 {formatCoinList(task.coinWhitelist)}
+                      </span>
+                    ) : null}
+                    {task.coinBlacklist !== null ? (
+                      <span className="risk-chip">
+                        黑名单 {formatCoinList(task.coinBlacklist)}
+                      </span>
+                    ) : null}
+                    {task.maxPriceDriftPct !== null ? (
+                      <span className="risk-chip">
+                        防追高 {formatOptionalPct(task.maxPriceDriftPct)}
+                      </span>
+                    ) : null}
+                    {task.maxDrawdownPct !== null ? (
+                      <span className="risk-chip">
+                        回撤熔断 {formatOptionalPct(task.maxDrawdownPct)}
+                        {task.peakEquityUsd !== null
+                          ? ` · 峰值 ${formatUsd(task.peakEquityUsd)}`
+                          : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {task.status === "closing" ? (
                   <Alert tone={task.closeError ? "error" : "warning"}>

@@ -8,6 +8,7 @@ export interface Wallet {
 }
 
 export type TaskMode = "sync" | "new_only";
+export type TaskSizingMode = "fixed_ratio" | "equity_ratio";
 export type TaskStatus = "stopped" | "running" | "paused" | "closing";
 
 export interface CopyTask {
@@ -21,6 +22,13 @@ export interface CopyTask {
   readonly maxNotionalUsd: string;
   readonly maxLeverage: number;
   readonly maxSlippage: string;
+  readonly sizingMode: TaskSizingMode;
+  readonly maxTotalNotionalUsd: string | null;
+  readonly coinWhitelist: string[] | null;
+  readonly coinBlacklist: string[] | null;
+  readonly maxPriceDriftPct: string | null;
+  readonly maxDrawdownPct: string | null;
+  readonly peakEquityUsd: string | null;
   readonly status: TaskStatus;
   readonly lockBaselineTs: number | null;
   readonly closeError: string | null;
@@ -178,6 +186,12 @@ export interface CreateTaskInput {
   readonly maxNotionalUsd: string;
   readonly maxLeverage: string;
   readonly maxSlippage: string;
+  readonly sizingMode?: TaskSizingMode;
+  readonly maxTotalNotionalUsd?: string | null;
+  readonly coinWhitelist?: string[] | null;
+  readonly coinBlacklist?: string[] | null;
+  readonly maxPriceDriftPct?: string | null;
+  readonly maxDrawdownPct?: string | null;
 }
 
 export interface UpdateTaskInput {
@@ -187,6 +201,12 @@ export interface UpdateTaskInput {
   readonly maxNotionalUsd?: string;
   readonly maxLeverage?: string;
   readonly maxSlippage?: string;
+  readonly sizingMode?: TaskSizingMode;
+  readonly maxTotalNotionalUsd?: string | null;
+  readonly coinWhitelist?: string[] | null;
+  readonly coinBlacklist?: string[] | null;
+  readonly maxPriceDriftPct?: string | null;
+  readonly maxDrawdownPct?: string | null;
 }
 
 export interface FillsQuery {
@@ -360,6 +380,10 @@ const MESSAGE_TRANSLATIONS: Record<string, string> = {
   "maxNotionalUsd must be at least 10": "单币种名义上限不能低于 10 USD。",
   "maxSlippage must be in [0, 1)": "最大滑点需在 0（含）到 1（不含）之间，例如 0.01 表示 1%。",
   "maxLeverage must be an integer between 1 and 100": "最大杠杆必须是 1 到 100 之间的整数。",
+  "Invalid sizing mode (must be fixed_ratio or equity_ratio)": "仓位模式无效，只支持固定比例或净值比例。",
+  "maxTotalNotionalUsd must be at least 10": "单钱包总敞口上限不能低于 10 USD。",
+  "maxPriceDriftPct must be in [0, 1)": "防追高偏离阈值需在 0（含）到 1（不含）之间，例如 0.01 表示 1%。",
+  "maxDrawdownPct must be in (0, 1)": "最大回撤熔断阈值需在 0（不含）到 1（不含）之间，例如 0.15 表示 15%。",
   "startTime must not exceed endTime": "开始时间不能晚于结束时间。",
   "A copy task already exists for this wallet": "该钱包已经存在跟单任务。",
 };

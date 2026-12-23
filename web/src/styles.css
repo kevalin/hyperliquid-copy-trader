@@ -755,6 +755,24 @@ select:focus-visible,
   word-break: break-word;
 }
 
+.risk-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.risk-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid #2c3e51;
+  border-radius: 6px;
+  background: #121d28;
+  color: #a9bed2;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .task-actions {
   display: flex;
   align-items: center;
