@@ -359,10 +359,27 @@ npm run build
 5. Telegram / Webhook 主动告警、API Wallet 48h 临期预警、宿主机休眠/时钟跳变检测；
 6. 主密钥显式分离指引与 SQLite 每日自动热备。
 
-### 9.3 验收进度
+### 9.3 验收进度与已记录证据
 
-- **已离线验证**：计算器、加密、意图、调度、锁定/解锁、退避、恢复、API 与安全中间件的自动化测试；构建产物静态托管与 Basic Auth / Host 校验；生产构建服务器启动与健康检查。
-- **待完成**：任务 1.1 测试网 `cloid` / `orderStatus` 探针（需要已在主网充值过的最低 5 USDC 的 HL 钱包，当前阻塞）；任务 8.3/8.4 的真实测试网/主网资金端到端验收（AC-01～AC-20 实盘证据记录）——由于不充真实资金，相关实盘验收暂未执行，不能用离线测试替代主网资金验收结论。
+**已离线验证**：
+
+- 计算器、加密、Nonce、互斥、意图状态机、锁定/解锁、调度、退避、启动恢复、API、安全中间件与 Runtime 的自动化测试：`npm test` → 26 个测试文件 / 177 个用例通过。
+- 构建与静态托管：`npm run typecheck`、`npm run build` 通过；构建产物由 Fastify 同源托管并受 Host / Basic Auth 保护。
+- **AC-01 全新 Docker 启动（2026-12-23 实测）**：
+  - 命令：`cp .env.example .env && docker compose up -d --build`；
+  - 结果：`docker compose up -d --build` 返回 0，构建耗时 **46s**；容器 `case-study-app-1` 健康状态 `healthy`；`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`，静态 CSS 资源 `200`；响应头 `Cache-Control: no-store`；伪造 Host 请求 → `403`。
+  - 开启 `ACCESS_PASSWORD` 后重新 `docker compose up -d`：容器 `HEALTHCHECK` 仍为 `healthy`（健康检查自动携带 Basic 凭据），未认证访问 `/api/health` 与 `/` → `401`，携带正确凭据 → `200`。
+  - 测试完成后已删除临时 `.env` 并 `docker compose down`。
+- **AC-20 私钥零泄露（离线与模拟 API 范围实测）**：
+  - 自动化测试 `walletRoutes.test.ts`：新增/编辑/失败错误响应不含私钥明文、裸 64 位串、密文或 IV 字段；数据库行中 `encrypted_private_key` 不含明文私钥；上游错误中夹带私钥时返回给客户端的错误已清洗。`logger.test.ts`：Pino 日志对私钥、密码、Token 与 Authorization 头脱敏。
+  - 浏览器手工验证（模拟 API）：私钥输入框为 `type=password`，保存后输入框即从 DOM 移除；保存后的页面文本与完整 HTML 均不含输入的测试私钥；后端响应白名单也不返回私钥。
+  - 构建产物页面与静态资源不含任何运行时注入的私钥数据。
+
+**待完成（受资金/测试钱包条件阻塞）**：
+
+- **任务 1.1 测试网 `cloid` / `orderStatus` 探针**：测试网账户调用 `/drip` 返回原始错误 `Cannot claim drip because user ... does not exist on mainnet.`；尝试通过 API Wallet 授权时返回 `Must deposit before performing actions`。HL 主网充值最低门槛为 5 USDC，当前按约定不充值真实资金，因此探针未执行。
+- **任务 8.3 测试网端到端冒烟**：依赖任务 1.1 的可用测试网资金账户，尚未执行（未以模拟结果冒充测试网结果）。
+- **任务 8.4 AC-01～AC-20 全量逐条验收**：AC-01 与 AC-20 的离线/容器范围已验证并记录于上；其余涉及真实链上账户、真实行情与真实下单的 AC-02～AC-19 需在测试网/主网资金环境逐条验收，暂未执行，亦未将离线测试作为主网资金验收结论。
 
 ---
 
@@ -378,6 +395,6 @@ npm run build
 | REST API、看板/对比/日志服务与安全中间件 | 0.6h |
 | React 控制台（F1–F5）与响应式界面验证 | 0.7h |
 | 自动化测试补充与 README 文档 | 0.4h |
-| **合计（离线实现与验证）** | **约 4.4h** |
+| **合计（离线实现与验证）** | **约 4.6h** |
 
 > 剩余实盘验收（测试网/主网 AC-01～AC-20）需在获得可用测试钱包与真实资金环境后补记耗时与证据。
