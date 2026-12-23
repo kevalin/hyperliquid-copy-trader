@@ -1,6 +1,6 @@
 ## 1. 数据库迁移与配置基础
 
-- [ ] 1.1 扩展 `SCHEMA_SQL` 与 `AppDatabase` 幂等迁移：`copy_tasks` 新增 `sizing_mode`、`max_total_notional_usd`、`coin_whitelist`、`coin_blacklist`、`max_price_drift_pct`、`max_drawdown_pct`、`peak_equity_usd` 列；单测验证旧库升级、默认值、重复打开幂等
+- [x] 1.1 扩展 `SCHEMA_SQL` 与 `AppDatabase` 幂等迁移：`copy_tasks` 新增 `sizing_mode`、`max_total_notional_usd`、`coin_whitelist`、`coin_blacklist`、`max_price_drift_pct`、`max_drawdown_pct`、`peak_equity_usd` 列；单测验证旧库升级、默认值、重复打开幂等（`v2Migration.test.ts`：V1 旧表升级默认值、重启幂等与非法 sizing_mode CHECK）
 - [ ] 1.2 扩展 `config.ts` / `.env.example` 解析告警、备份环境变量（默认关闭/空值/合理默认），并补充配置单测（含非法数值、不打印敏感值）
 
 ## 2. 任务风控配置 API
