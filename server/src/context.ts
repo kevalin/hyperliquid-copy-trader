@@ -13,6 +13,7 @@ import { TaskService } from "./services/taskService.js";
 import { DashboardService } from "./services/dashboardService.js";
 import { ComparisonService } from "./services/comparisonService.js";
 import { ExecutionLogService } from "./services/executionLogService.js";
+import { EmergencyService } from "./services/emergencyService.js";
 
 export interface AppContextOptions {
   readonly db: AppDatabase;
@@ -38,6 +39,7 @@ export interface AppContext {
   readonly dashboard: DashboardService;
   readonly comparison: ComparisonService;
   readonly logs: ExecutionLogService;
+  readonly emergency: EmergencyService;
 }
 
 export function createAppContext(options: AppContextOptions): AppContext {
@@ -83,6 +85,10 @@ export function createAppContext(options: AppContextOptions): AppContext {
     now: options.now,
   });
   const logs = new ExecutionLogService(options.db);
+  const emergency = new EmergencyService({
+    db: options.db,
+    lifecycle,
+  });
   return {
     db: options.db,
     exchange: options.exchange,
@@ -94,5 +100,6 @@ export function createAppContext(options: AppContextOptions): AppContext {
     dashboard,
     comparison,
     logs,
+    emergency,
   };
 }
