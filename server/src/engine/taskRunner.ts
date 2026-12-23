@@ -19,6 +19,7 @@ import {
 } from "./coinSets.js";
 import { ExecutionLogWriter } from "./executionLogs.js";
 import { computeLatencyMs } from "./latency.js";
+import { isCoinAllowed, parseStoredCoinList } from "./riskConfig.js";
 import {
   OrderBackoff,
 } from "./orderBackoff.js";
@@ -79,6 +80,8 @@ interface TaskRow {
   readonly max_leverage: number;
   readonly max_slippage: string;
   readonly sizing_mode: "fixed_ratio" | "equity_ratio";
+  readonly coin_whitelist: string | null;
+  readonly coin_blacklist: string | null;
   readonly status: string;
   readonly lock_baseline_ts: number | null;
 }
@@ -388,10 +391,17 @@ export class TaskRunner {
       return [];
     }
     if (plan.status === "skip") {
-      this.logPlanSkip(round, coin, plan, ctx, plan.reason ?? "skipped");
+      const blockedReason = this.coinAllowed(round.task, coin)
+        ? (plan.reason ?? "skipped")
+        : "coin_filtered";
+      this.logPlanSkip(round, coin, plan, ctx, blockedReason);
       return [];
     }
-    const legs = plan.legs.map((leg) =>
+    const coinAllowed = this.coinAllowed(round.task, coin);
+    const allowedModels = coinAllowed
+      ? plan.legs
+      : plan.legs.filter((leg) => leg.reduceOnly);
+    const legs = allowedModels.map((leg) =>
       this.toSchedulerLeg(
         round,
         coin,
@@ -401,6 +411,23 @@ export class TaskRunner {
         round.triggeredAt,
       ),
     );
+    if (!coinAllowed) {
+      const filteredLegs = plan.legs.filter((leg) => !leg.reduceOnly);
+      for (const leg of filteredLegs) {
+        const schedulerLeg = this.toSchedulerLeg(
+          round,
+          coin,
+          plan.posBefore,
+          plan.targetPos,
+          leg,
+          round.triggeredAt,
+        );
+        this.logSkipLeg(round, schedulerLeg, "coin_filtered");
+      }
+      if (legs.length === 0 && filteredLegs.length === 0) {
+        this.logPlanSkip(round, coin, plan, ctx, "coin_filtered");
+      }
+    }
     for (const skipped of plan.skippedLegs) {
       const targetSign = new Decimal(plan.targetPos);
       const side: "buy" | "sell" = targetSign.gt(0) ? "buy" : "sell";
@@ -501,11 +528,31 @@ export class TaskRunner {
       return null;
     }
     if (plan.status === "skip") {
-      this.logPlanSkip(round, coin, plan, ctx, plan.reason ?? "skipped");
+      this.logPlanSkip(
+        round,
+        coin,
+        plan,
+        ctx,
+        this.coinAllowed(task, coin)
+          ? (plan.reason ?? "skipped")
+          : "coin_filtered",
+      );
       return null;
     }
     const firstLeg = plan.legs[0];
     if (!firstLeg) {
+      return null;
+    }
+    if (!this.coinAllowed(task, coin) && !firstLeg.reduceOnly) {
+      const blockedLeg = this.toSchedulerLeg(
+        round,
+        coin,
+        plan.posBefore,
+        plan.targetPos,
+        firstLeg,
+        original.triggeredAt ?? round.triggeredAt,
+      );
+      this.logSkipLeg(round, blockedLeg, "coin_filtered");
       return null;
     }
     return this.toSchedulerLeg(
@@ -847,12 +894,21 @@ export class TaskRunner {
     });
   }
 
+  private coinAllowed(task: TaskRow, coin: string): boolean {
+    return isCoinAllowed(
+      coin,
+      parseStoredCoinList(task.coin_whitelist),
+      parseStoredCoinList(task.coin_blacklist),
+    );
+  }
+
   private loadTask(): TaskRow | null {
     const row = this.db.raw
       .prepare(
         `SELECT t.id, t.wallet_id, w.name AS wallet_name, t.leader_address,
                 t.mode, t.ratio, t.max_notional_usd, t.max_leverage,
-                t.max_slippage, t.sizing_mode, t.status, t.lock_baseline_ts
+                t.max_slippage, t.sizing_mode, t.coin_whitelist,
+                t.coin_blacklist, t.status, t.lock_baseline_ts
          FROM copy_tasks t
          JOIN wallets w ON w.id = t.wallet_id
          WHERE t.id = ?`,
