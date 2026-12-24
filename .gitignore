@@ -7,17 +7,24 @@
 .env.*
 !.env.example
 
-# Runtime data, keys, and databases
+# Runtime data, keys, logs, and databases
 data/
 *.db
 *.db-*
 *.key
 *.pem
+*.log
+*.tsbuildinfo
 
 # Dependencies and build output
 node_modules/
 dist/
 coverage/
+
+# Agent / editor local tooling
+.pi/
+.idea/
+.vscode/
 
 # OS files
 .DS_Store

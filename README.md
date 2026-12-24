@@ -1,638 +1,511 @@
 # Hyperliquid 个人版跟单系统（Hyperliquid Copy Trader）
 
-单用户使用的 Hyperliquid（HL）永续合约多钱包比例跟单 Web 应用。支持多个自有钱包并行跟随任意 HL 地址的主永续合约交易，通过 `docker compose` 一键启动并持久化运行。
+[![CI](https://github.com/kevalin/hyperliquid-copy-trader/actions/workflows/ci.yml/badge.svg)](https://github.com/kevalin/hyperliquid-copy-trader/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-24.x-5FA04E?logo=node.js&logoColor=white)](.nvmrc)
+
+单用户、自托管的 Hyperliquid 永续合约跟单 Web 应用：在本地用浏览器管理多个自有钱包（Follower），按比例跟随一个或多个 Leader 地址的主永续合约交易。  
+单个 Node.js 容器 + SQLite，零外部数据库 / Redis / MQ 依赖，可通过 `docker compose` 一键启动。
+
+> **当前实现状态（V1 核心 + V2 实盘增强）**  
+> F1–F5、AC-01～AC-20 对应的核心逻辑、持久化、API、控制台与自动化测试已实现；V2 生产风控与运维增强（净值比例、钱包级风控、回撤熔断、紧急全停、质量评估、告警、临期/卡顿/WS 监控、SQLite 热备与密钥分离提示）已接入且默认兼容 V1。实时/主网验收与测试网 `cloid` 探针仍受测试钱包资金限制，详见「9. 已知限制、验收进度与未实现项」。
+
+> **UI 视觉方向（用户显式偏好）**  
+> 控制台采用 **Linear 参考**的深色工作台语言：近黑中性画布、发丝边框、8px 卡片、紧凑 11–13px 数据字阶与 indigo 强调色。该偏好显式覆盖早期青绿/蓝灰「冷静对账工作台」方向；取舍是更弱的卡片边界与更高的桌面信息密度，并以文字化状态、可读对比度（正文 ≥4.5:1）、≥3:1 控件边界/焦点环、44px 移动触控目标和完整字段移动记录卡补足可用性。详见 `docs/ui/hyperliquid-copy-console-design-spec.md`。
 
 ---
 
-## 1. 需求分析（这是干什么的需求？）
+## 目录
 
-### 1.1 一句话定位
+1. [范围与核心功能](#1-范围与核心功能)
+2. [快速启动](#2-快速启动)
+3. [技术栈与代码结构](#3-技术栈与代码结构)
+4. [架构与数据流](#4-架构与数据流)
+5. [跟单规则与实现细节](#5-跟单规则与实现细节)
+6. [HTTP API 与访问控制](#6-http-api-与访问控制)
+7. [持久化与安全设计](#7-持久化与安全设计)
+8. [测试与验证](#8-测试与验证)
+9. [已知限制、验收进度与未实现项](#9-已知限制验收进度与未实现项)
+10. [实际投入时间](#10-实际投入时间)
+11. [安全披露与许可](#11-安全披露与许可)
 
-这是一个**个人自托管的 Hyperliquid “自动抄作业”网页工具**。  
-你在 Hyperliquid 上看中了某个交易高手（Leader），只需在网页里配置好你自己的多个钱包（Follower）、跟单比例和风控上限，系统就会 **7×24 小时自动盯着高手的永续合约成交**，把你每个钱包的仓位同步成「高手仓位 × 你的比例」。
+---
 
-### 1.2 要解决什么问题（真实场景）
+## 1. 范围与核心功能
 
-| 痛点 | 本系统怎么解决 |
+| 编号 | 功能 | 已实现能力 |
+| :--- | :--- | :--- |
+| **F1** | 钱包管理 | 新增 / 编辑 / 删除多个 Follower 钱包；保存时调用 HL `userRole` 校验主账户 / 子账户 / API Wallet 角色；私钥仅写入时提交，AES-256-GCM 加密落库，接口与页面永不回显 |
+| **F2** | 跟单任务 | 每个钱包一个任务，配置 Leader、模式（`sync` 同步持仓 / `new_only` 只跟新单）、比例、单币种名义上限、最大杠杆、最大滑点；支持启动 / 暂停 / 恢复 / 停止（保留仓位） / 停止并平仓；运行中参数热更新立即对账 |
+| **F3** | 钱包看板 | 余额（账户总价值 / 可提现 / 已用保证金 / 现货 USDC）、当前仓位、当前挂单、成交历史；5 秒自动刷新，支持时间筛选与分页；兼容标准账户、统一账户与子账户口径 |
+| **F4** | 跟单对比 | 按币种汇总 `Leader 持仓 ∪ 跟随集合 ∪ 锁定集合`，展示 Leader 仓位、目标仓位、Follower 实际仓位、偏差与锁定标记 |
+| **F5** | 执行日志 | 每次实际动作与跳过均落库：触发来源、币种、前后仓位、方向/数量、结果、原因、延迟、滑点与 `cloid`；支持按任务 / 钱包 / 币种 / 结果 / 触发来源筛选分页 |
+
+**V2 实盘增强（默认关闭/兼容 V1）**：
+
+| 能力 | 说明 |
 | :--- | :--- |
-| **手动跟单来不及**：高手半夜开仓、反手或止损，人盯盘根本跟不上 10 秒内的行情 | 通过 WebSocket 实时监听高手成交，10 秒内（通常 1–2 秒）自动下 IOC 单跟随 |
-| **多钱包策略不同**：大号想按 10% 把高手**已有仓位**全复制过来；小号只想按 20% 等高手**新开仓**再跟，甚至跟另一个高手 | 支持同时管理多个自有钱包，每个钱包独立配置跟单对象、模式（`仓位同步` / `只跟新单`）、比例、上限和杠杆 |
-| **滑点、部分成交、手动干预导致仓位对不上** | 每 25 秒自动定时对账一次，发现偏差自动补齐；自己手动平掉一半跟随仓位也会被纠正回目标值 |
-| **不想把私钥交给第三方托管平台** | 全程本地/自有容器自托管，推荐只授权 **API Wallet 私钥**（只能下单不能提现），且落库加密、永不回显 |
-| **事后查不清跟没跟上、为什么没下单** | 提供实时钱包看板（余额/仓位/挂单/成交）、跟单对比页（偏差/是否锁定）和全量执行日志（结果/原因/延迟） |
+| 净值比例跟单 | `sizingMode=equity_ratio` 按 Follower/Leader 净值 × 风险系数动态算有效比例；净值不可用时安全中止本轮（`equity_unavailable`），不误平仓 |
+| 钱包级风控 | 单钱包总敞口上限（按最新标记价重算，超限只阻止增加风险腿）、币种白/黑名单（黑名单优先，过滤币种仅允许减仓）、防追高（相对于 Leader 最近成交价/entryPx 的不利偏移阈值） |
+| 回撤熔断与紧急全停 | 持久化高水位 `peak_equity_usd`，回撤达到阈值触发 `max_drawdown_breaker`、写审计日志、自动停止并平仓；`POST /api/emergency/kill-all` 并行停止全部 running/paused 任务并平仓，控制台顶栏提供二次确认入口 |
+| 质量评估 | `GET /api/tasks/:id/quality` 聚合历史执行日志的成交率、平均滑点、平均/P50/P95 延迟与样本计数；控制台「质量」页签自动刷新并提示样本 <10 仅供参考 |
+| 告警与运维监控 | 可选 Telegram/Webhook 告警（超时/失败隔离、按事件 key 节流、内容与日志脱敏）；API Wallet 授权 48h 临期/过期告警；周期循环卡顿 >45s 告警并强制重连补漏；WS 断连 >60s 告警；SQLite `VACUUM INTO` 每日热备（启动补备 + 7 天清理）与主密钥分离警告 |
 
-### 1.3 五大核心功能（F1–F5）
-
-| 编号 | 模块 | 用户能干什么（大白话） |
-| :--- | :--- | :--- |
-| **F1** | **钱包管理** | 添加、修改、删除多个自己的跟单钱包（至少 2 个能同时跑）；保存后私钥绝不再显示 |
-| **F2** | **跟单任务** | 给每个钱包绑定一个 Leader、选模式（仓位同步 / 只跟新单）、设比例/单币上限/最大杠杆/滑点；支持启动、暂停、恢复、停止（可选保留或全平跟随仓位），改参数后立即调仓 |
-| **F3** | **钱包看板** | 看自己每个钱包的 4 类数据：余额、当前仓位、当前挂单、历史成交（支持分页/按时间筛选），刷新间隔 ≤ 10 秒，且与官方前端一致 |
-| **F4** | **跟单对比** | 按币种把账摆清楚：高手持仓多少、我应该持仓多少、我实际持仓多少、差多少、这个币是不是被锁定了 |
-| **F5** | **执行日志** | 每次动作都留底：时间、为什么触发、哪个币、调仓前/目标仓位、下了什么单、成功/部分成交/失败/跳过、失败或跳过原因、跟单延迟 |
-
-### 1.4 范围边界（做什么 vs 不做什么）
-
-- **必做范围**：单用户本地使用、HL **主永续合约**跟单（BTC/ETH/SOL 等主力币种）、多钱包并行、主网验收。
-- **明确不做**：注册登录与多用户体系、充值/提现/划转、现货与 HIP-3 市场跟单、生产级 K8s/CI/CD/监控平台。
-
-### 1.5 四条硬性底线（验收一票否决项核心）
-
-1. **跟得准、跟得快**：新成交 ≤ 10 秒跟随，偏差修复 ≤ 60 秒；误差不超过 1 个最小数量单位；挂单未成交绝不乱跟。
-2. **绝不乱平仓、绝不重下单**：读高手数据失败/超时必须跳过（绝不能当成高手空仓去平仓）；同钱包同币种同一时刻只能有一笔在途调仓；停机重启后自动恢复状态、解锁已归零币种。
-3. **私钥零泄露**：API 响应、前端页面、日志、数据库文件里都找不到任何私钥明文。
-4. **一键启动零手工**：全新机器只装了 Docker，执行 `cp .env.example .env && docker compose up -d --build` 后 3 分钟内页面可用，不需要手工建表或跑脚本。
+**明确不做**：注册登录与多用户、充提/划转、现货与 HIP-3 市场跟单、跨机器的分布式协调。
 
 ---
 
-## 2. 核心名词解释（零基础速查）
+## 2. 快速启动
 
-> 下面按“先懂交易，再懂钱包安全，最后懂接口细节”的顺序整理了文档中高频出现的术语。
+### 2.1 Docker Compose（全新机器）
 
-| 名词 | 标准解释 | 大白话解释 + 举例 |
-| :--- | :--- | :--- |
-| **Hyperliquid (HL)** | 运行在自有高性能 L1 公链上的去中心化永续合约与现货交易所 | 一个“不用把钱交给公司托管、所有订单和账本都公开透明”的链上版币安/合约交易所。 |
-| **主网 (Mainnet) / 测试网 (Testnet)** | 主网使用真实资产结算；测试网用于开发调试，资产无真实价值 | 主网 = 真金白银的赌场；测试网 = 发免费体验金的练手桌。本项目通过 `HL_NETWORK` 切换，默认连主网。 |
-| **永续合约 (Perp)** | 没有到期交割日的衍生品合约，可加杠杆做多或做空 | 赌币价涨跌的工具，不会到期强行结算。比如你认为 BTC 会涨，用 \$100 本金加 10 倍杠杆买 \$1,000 的 BTC 合约。 |
-| **现货 (Spot) / HIP-3** | 现货指直接买卖代币本身（如 `PURR/USDC`、`@107`）；HIP-3 指第三方部署的自定义永续市场（如 `xyz:XYZ100`） | 现货 = 真买 coins 放兜里；HIP-3 = 别人搭的“分店小盘口”。本项目**只跟主永续市场**（BTC/ETH/SOL 这类主力合约），其他全忽略。 |
-| **Leader / Follower** | Leader 是被跟随的带单地址；Follower 是用来跟单的自有钱包 | Leader = 炒股高手（老师傅）；Follower = 你自己的账户（学徒）。老师傅买多少，你按比例跟着买。 |
-| **多仓 (Long) / 空仓 (Short) 与 `szi`** | 看涨买入为多仓（`szi > 0`），看跌卖出为空仓（`szi < 0`）；`szi` 是 HL 接口返回的带符号持仓数量 | 正数表示“押涨”，负数表示“押跌”。比如 `szi = +2` 代表持有 2 个 ETH 多单，`szi = -2` 代表持有 2 个 ETH 空单，`0` 代表空仓。 |
-| **名义价值 (Notional Value)** | 持仓数量 × 当前价格，代表该仓位的真实总规模 | 你实际控制了多少钱的货。例如本金 \$100 开 5 倍杠杆，名义价值就是 \$500。题目里的“单币种上限 \$100”指的就是这个总规模。 |
-| **杠杆 (Leverage)** | 名义价值与所需保证金（本金）的倍数 | 借钱放大收益和风险的倍数。10x 杠杆下币价涨 1% 赚 10%，跌 1% 亏 10%；本项目取 `min(老师傅杠杆, 你设的最大杠杆)`。 |
-| **全仓 (Cross) / 逐仓 (Isolated)** | 全仓共享账户全部可用余额抗亏损；逐仓只用分配给该币种的那部分保证金抗亏损 | 全仓 = 把所有钱放一个池子救火，亏穿才一起爆；逐仓 = 每个仓位单独一个小钱包，爆了只亏这一个。跟单时自动与 Leader 保持一致。 |
-| **保证金 / 可提现 / 强平价** | 保证金是锁在仓位里的押金；可提现是当前还能转走的余额；强平价是触发系统强制平仓的价格 | 押金 = 压在桌上的筹码；可提现 = 桌上没压进去、随时能揣兜里走人的钱；强平价 = 赔光押金、被系统踢出牌桌的临界价。 |
-| **开仓均价 / 标记价 / 中间价** | 开仓均价是你买入的平均成本；标记价（`markPx`）是用于算盈亏和风控的公允价；中间价（`midPx`）是买一和卖一的平均值 | 成本价 = 你花多少钱买的；标记价 = 官方用来算你赚没赚/爆没爆的参考价（防插针）；中间价 = 盘口此刻买卖双方的中间价，用来算下单价。 |
-| **未实现盈亏 / 已实现盈亏** | 未实现盈亏是持仓中的浮动账面盈亏；已实现盈亏是平仓落袋后的实际盈亏 | 未实现 = 股票没卖前的账面浮盈浮亏；已实现 = 真正卖掉后锁进钱包的赚亏（扣过手续费）。 |
-| **IOC 限价单** | Immediate-or-Cancel（立即成交否则取消）：以限定价格立刻撮合，吃不到的部分马上撤销，不会挂在盘口等待 | 类似“拿 \$105 以内立刻去买包子，现在有几个买几个，没货就算了，绝不站在门口排队等”。HL 下市价单本质就是用带滑点保护的 IOC 限价单模拟。 |
-| **滑点 (Slippage)** | 预期成交价（中间价）与可接受最差成交价之间的偏差比例 | 为了保证能立刻买到，愿意多出一点价。例如 SOL 中间价 \$100、最大滑点 1%，买单限价就设为 \$101（卖单设 \$99），宁可贵 1% 也要秒成交，超过 1% 就不买。 |
-| **`reduceOnly`（只减仓）** | 仅允许减少现有持仓的订单标志，不会意外把仓位反方向开多 | “安全刹车片”。比如你只有 1 个 ETH 多单，想平仓但怕网速慢发了两单，加上 `reduceOnly` 后第一单平完，第二单会自动作废，绝不会误开成 1 个空单。 |
-| **反手 (Flip)** | 从多仓直接变成空仓，或从空仓直接变成多仓 | 原本押涨，突然改成押跌。例如 Leader 把 +10 SOL 一笔改成 -10 SOL；本系统采用**两步法**：先平掉旧仓释放押金，再开新方向。 |
-| **`szDecimals` 与 5 位有效数字** | HL 的数量/价格精度规则：数量小数位不超过 `szDecimals`；非整数价格最多 5 位有效数字且小数位 ≤ `6 - szDecimals` | 交易所的“最小刻度”。就像买鸡蛋不能买 0.37 个、定价不能写 \$100.123456。如果不按规矩裁好小数位，交易所会直接拒单。 |
-| **最小下单金额（\$10）** | HL 规定普通下单的名义价值至少为 \$10 | 交易所的“最低消费”。低于 \$10 的小碎单会被跳过（**唯一例外**：Leader 全部平仓时，就算你只剩 \$3 残仓也会强行全平清零）。 |
-| **主账户地址 vs API Wallet** | 主账户地址（Master）是存钱和持仓的公开地址；API Wallet（Agent）是主账户授权的子密钥，**只能下单交易、不能提现** | 主账户 = 你的银行卡号（用来查余额和账单）；API Wallet = 你发给交易员的“代客下单副卡”（能帮你买卖，但绝不能把钱转走）。 |
-| **私钥 & EIP-712 签名** | 私钥是一串 64 位十六进制密钥，用于按以太坊 EIP-712 标准对下单数据做加密签名证明身份 | 私钥 = 绝对不能外泄的“印章/密码”；签名 = 盖个防伪电子章告诉交易所“这笔单真是我发的”，但不会把私钥本身发出去。 |
-| **Nonce** | 每笔签名请求附带的唯一递增数字（通常取毫秒时间戳），用于防止请求被重放 | 给每张支票编的“唯一流水号”。HL 会记住最近最大的 100 个编号，同毫秒发两张单如果撞号就会被拒，所以系统用单例计数器确保永远 +1 不重复。 |
-| **`cloid`** | Client Order ID，客户端生成的 128 位十六进制自定义订单号 | 你自己给订单贴的“快递跟踪号”。就算下单请求网络抖动，也能凭这个编号核对和追踪到底有没有下成功。 |
-| **统一账户 / 投资组合保证金** | HL 的账户抽象模式（`userAbstraction`）：标准模式下现货和合约分开记账；统一账户下现货 USDC 等资产直接共享作合约抵押品 | 标准模式 = 饭卡和公交卡分开充；统一账户 = 一张总卡通用。查询余额时必须先看账户模式，否则会出现“显示余额为 0”或“重复计算两遍”的显示 Bug。 |
-
----
-
-## 3. 快速启动（与验收步骤完全一致）
-
-> 前置条件：宿主机仅需安装 Docker 与 Docker Compose，无需安装 Node.js 或任何数据库。
+前置条件：仅需 Docker 与 Docker Compose。
 
 ```bash
 cp .env.example .env
 docker compose up -d --build
 ```
 
-启动完成后（通常 1 分钟内），在浏览器访问：
+启动后访问：
 
-- **Web 控制台**：`http://127.0.0.1:3000`
-- **健康检查**：`http://127.0.0.1:3000/api/health`
-- **查看结构化日志**：`docker compose logs -f`
+- Web 控制台：<http://127.0.0.1:3000>
+- 健康检查：<http://127.0.0.1:3000/api/health>
+- 日志：`docker compose logs -f`
 
-### 环境变量说明（`.env`）
+`docker-compose.yml` 默认把端口绑定在宿主 `127.0.0.1:3000`，数据卷 `hl-data` 挂载到容器 `/app/data`（SQLite 数据库、主密钥文件与默认备份目录 `/app/data/backups`）。容器内以非 root `node` 用户运行，`HEALTHCHECK` 在配置了 `ACCESS_PASSWORD` 时也会携带 Basic 认证凭据，因此开启密码后健康检查仍能通过。`.env` 中的告警与备份变量已透传到容器：未配置告警通道时告警为静默 no-op；首次启动会在数据卷内生成一份 SQLite 热备。
 
-| 变量名 | 默认值 | 说明 |
+### 2.2 环境变量（`.env`）
+
+| 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `HL_NETWORK` | `mainnet` | 网络切换：`mainnet`（主网）或 `testnet`（测试网） |
-| `PORT` | `3000` | 容器对外映射端口（默认仅绑定 `127.0.0.1`） |
-| `ENCRYPTION_KEY` | *(空)* | 32 字节（64 位十六进制）AES-256 主密钥；留空时首次启动自动生成真随机密钥并持久化到卷内 `/app/data/.master.key`（权限 `0600`）。**个人实盘生产建议显式注入并离线备份**，使密钥与数据库卷物理分离 |
-| `ACCESS_PASSWORD` | *(空)* | 可选访问密码；配置后对所有页面与 `/api/*` 启用 HTTP Basic Auth（含失败渐进限速）。**个人实盘生产强烈建议开启** |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | *(空)* | 可选实盘无人值守告警配置（或通用 `ALERT_WEBHOOK_URL`）；留空静默，配置后对拒单、回撤熔断、偏差超 90s、API Wallet 临期、宿主机休眠卡顿实时推送 |
-
-> **提示**：`.env.example` 不包含任何真实私钥或硬编码密钥。测试网与主网切换只需修改 `HL_NETWORK` 后执行 `docker compose up -d`。
-
----
-
-## 4. 技术栈与系统架构
-
-### 4.1 技术选型
-
-| 层级 | 选型 | 说明 |
-| :--- | :--- | :--- |
-| **运行时** | Node.js 24 LTS (`node:24-alpine`) | 长期支持版本；内置全局 `WebSocket` 与 `node:sqlite`，零 C++ 原生编译依赖 |
-| **后端框架** | Fastify 5 + `@fastify/static` + Zod | 同源托管前端静态资源；内置 Pino 结构化 JSON 日志（stdout）与脱敏；全量 Schema 校验 |
-| **数据库** | 内置 `node:sqlite` (`DatabaseSync`) | 单容器嵌入式 WAL 数据库，挂载目录卷 `/app/data`，零外部 DB 依赖、秒级启动 |
-| **精度计算** | `decimal.js` | 全链路高精度十进制运算，避免 IEEE-754 浮点精度误差 |
-| **交易所适配** | `@nktkas/hyperliquid` + `viem` | 完整封装 HL `Info` / `Exchange` / `WebSocket` 客户端与 EIP-712 签名 |
-| **前端** | Vite + React 19 + Tailwind CSS | 桌面端极简功能型看板（遵循 Less is More 与 CRAP 原则），5 秒自动刷新 |
-| **测试** | Vitest | 一条命令 `npm test` 运行全部纯逻辑与引擎模拟测试 |
-
-### 4.2 系统分层拓扑架构（Layered Architecture）
-
-本系统采用**状态收敛型（Level-Triggered Desired-State Reconciler）**架构，而非按成交增量转发。所有触发源（WebSocket 成交、定时对账、参数变更、启动恢复、停止平仓）统一收敛到同一条幂等对账路径，使 IOC 未成交、部分成交、漏事件、手动干预和停机恢复天然自愈。
-
-```mermaid
-flowchart LR
-    subgraph Client["前端控制台"]
-        UI["React 19 SPA"]
-    end
-
-    subgraph Web["接入与安全层"]
-        API["Fastify 5 API"]
-        Guard["CSRF + Zod + Auth"]
-    end
-
-    subgraph Core["核心跟单引擎"]
-        Ctrl["任务生命周期锁"]
-        Rec["Reconciler 对账器"]
-        Mutex["单币种锁 + 钱包资金门控"]
-        Calc["Pure Calculator"]
-    end
-
-    subgraph Infra["持久化与密钥卷"]
-        Repo["SQLite WAL Repo"]
-        Crypto["AES-256-GCM"]
-        Vol[("Docker Volume /app/data")]
-    end
-
-    subgraph Adapt["交易所适配层"]
-        Hub["LeaderDataHub 共享WS"]
-        Mkt["MarketDataCache"]
-        Adp["HLAdapter + Nonce单例"]
-        Lim["优先级权重令牌桶"]
-    end
-
-    HL(("Hyperliquid L1"))
-
-    UI -->|"同源 HTTP"| API --> Guard
-    Guard --> Ctrl --> Rec
-    Guard --> Repo
-    Rec --> Mutex --> Calc
-    Rec --> Repo
-    Repo --> Crypto --> Vol
-
-    Hub -->|"防抖唤醒"| Rec
-    Rec --> Mkt
-    Rec -->|"直连状态与下单"| Adp
-    API -->|"看板与对比"| Adp
-
-    Hub & Mkt & Adp --> Lim
-    Lim <-->|"WS + REST"| HL
-```
-
-### 4.3 模块边界与接口解耦（Clean Architecture 类图）
-
-跟单引擎（`Reconciler` / `Calculator`）仅依赖抽象接口 `ExchangePort`，与 Hyperliquid SDK 彻底解耦，既便于全量 Mock 单元测试，也能在答辩现场 10 分钟内安全扩展新风控策略：
-
-```mermaid
-classDiagram
-    direction LR
-
-    class Reconciler {
-        +reconcileTask(taskId, trigger)
-        +reconcileCoin(task, coin, trigger)
-        +emergencyKillAll()
-    }
-
-    class Calculator {
-        +computeTarget(leaderPos, task, meta)
-        +planOrder(ctx)
-        +formatHLPrice(px, szDec, side)
-    }
-
-    class ConcurrencyGuard {
-        +withTaskLock(taskId, fn)
-        +withCoinMutex(walletId, coin, fn)
-        +withWalletMarginGate(walletId, fn)
-    }
-
-    class ExchangePort {
-        <<interface>>
-        +verifyWalletRole(address, signer)
-        +getLeaderState(leaderAddr)
-        +getFollowerState(walletAddr)
-        +updateLeverage(wallet, asset, isCross, lev)
-        +placeIocOrder(wallet, orderReq)
-    }
-
-    class HLAdapter {
-        +verifyWalletRole(address, signer)
-        +getFollowerState(walletAddr)
-        +updateLeverage(wallet, asset, isCross, lev)
-        +placeIocOrder(wallet, orderReq)
-    }
-
-    class LeaderDataHub {
-        +subscribe(leaderAddr)
-        +unsubscribe(leaderAddr)
-        +invalidate(leaderAddr)
-        +getLeaderState(leaderAddr)
-    }
-
-    class NonceManager {
-        +nextNonce(signerAddr)
-    }
-
-    class PriorityRateLimiter {
-        +scheduleTrading(weight, fn)
-        +scheduleDashboard(weight, fn)
-    }
-
-    Reconciler --> Calculator : 调用纯函数算单
-    Reconciler --> ConcurrencyGuard : 控制面与数据面互斥
-    Reconciler --> ExchangePort : 依赖抽象端口
-    HLAdapter ..|> ExchangePort : 实现
-    HLAdapter --> LeaderDataHub : 共享Leader订阅与缓存
-    HLAdapter --> NonceManager : 单例单调Nonce
-    HLAdapter --> PriorityRateLimiter : 交易优先限流
-```
-
-**核心组件职责说明：**
-
-- **`engine/calculator.ts`（纯函数核心）**：零 I/O 副作用，负责目标仓位计算（固定比例 / 净值比例）、向零取整、上限截断、最小金额过滤、严格滑点边界内的 5 位有效数字价格格式化和两步法反手拆单规划。
-- **`engine/reconciler.ts`（对账编排器）**：统一编排 WS 成交唤醒、25 秒定时对账、参数热更新、启动自动恢复、回撤熔断与停止平仓；控制面用 **per-`taskId` 锁**串行化启停/改参，数据面用 **per-`(walletId, coin)` 锁 + 先平后开钱包门控**保护资金确定性。
-- **`exchange/leaderHub.ts`（Leader 共享中枢）**：复用 **1 条共享 WebSocket 连接**多路订阅所有活跃 `leaderAddress`（忽略 `isSnapshot: true`，30s `ping` + 60s 看门狗重连补漏）；原始成交先同步解锁归零币种，再做 **200ms 防抖（600ms `maxWait`）**，触发时同时清空已完成缓存与在途 `inFlight` 指针。
-- **`exchange/marketCache.ts`（行情缓存）**：缓存主永续元数据 `metaAndAssetCtxs`（20s TTL）与 `allMids`（3s TTL，缺失回退 `markPx`），过滤现货 `@N`、HIP-3 `dex:COIN` 及 `isDelisted` 退市币。
-- **`exchange/hlAdapter.ts`（交易所适配层）**：`userRole` 四态账户校验（支持主账户与 `subAccount` `vaultAddress` 路由）、`userAbstraction` 统一账户兼容、按需解密注入单例 `NonceManager` 与 `cloid`、优先级令牌桶（交易 > 看板）及 8–10 秒硬超时。
-
-### 4.4 项目目录与核心 API 契约
-
-```text
-hl-copy-trader/
-├── Dockerfile                  # 多阶段构建 (web + server -> node:24-alpine, chown node:node /app/data)
-├── .dockerignore               # 排除 node_modules, .git, .env, data, *.db*, *.key 严防敏感文件打入镜像
-├── .gitignore                  # 排除 node_modules, dist, .env, data/, *.db*, *.key
-├── docker-compose.yml          # 单服务 127.0.0.1:3000:3000，命名卷 hl-data:/app/data
-├── .env.example                # 默认 HL_NETWORK=mainnet，无任何硬编码密钥
-├── server/
-│   ├── src/
-│   │   ├── index.ts            # 启动编排：配置 -> 主密钥自检 -> SQLite -> 自动恢复任务 -> Fastify -> SIGTERM
-│   │   ├── crypto.ts           # 原子写入 .master.key (tmp + rename 0600) + AES-256-GCM
-│   │   ├── db/                 # node:sqlite 初始化 (WAL/FULL) + withTransaction + 5 表仓储
-│   │   ├── exchange/           # types(抽象接口), nonceManager, rateLimiter, marketCache, leaderHub, hlAdapter
-│   │   ├── engine/             # calculator(纯函数, 预留策略扩展点), mutex(控制面+数据面锁), backoff, reconciler
-│   │   └── api/                # Fastify 路由 (wallets, tasks, logs, health) + 安全中间件
-│   └── tests/                  # Vitest 单元测试 (calculator, crypto, nonce, mutex, reconciler)
-└── web/                        # Vite + React 19 + Tailwind (F1~F5 四标签单页控制台)
-```
-
-| 模块 | 接口路由 | 核心行为与边界契约 |
-| :---: | :--- | :--- |
-| **F1** | `GET / POST /api/wallets`<br/>`PATCH / DELETE /api/wallets/:id` | 钱包增删改查：调 `userRole(address)` 自动识别主账户（`user`）、子账户（`subAccount`，自动记录 `vaultAddress` 路由）并拦截误填 API Wallet 地址（`agent` 直接 `400` 提示）；仅任务 `stopped` 时允许改 `address`/`privateKey`；响应严格白名单脱敏 |
-| **F2** | `GET / POST /api/tasks`<br/>`PATCH /api/tasks/:id`<br/>`POST /api/tasks/:id/{start,pause,resume,stop}`<br/>`POST /api/emergency/kill-all` | 跟单任务管理与**全局一键紧急熔断全平**：兼容必做参数与可选实盘风控参数（净值比例模式、单钱包总敞口上限、最大回撤熔断、币种白/黑名单、防追高滑点保护，默认均为关闭/不限以 100% 兼容标准验收）；`stop(closePositions: true)` 内置 3 次即时补平重试 |
-| **F3** | `GET /api/wallets/:id/dashboard`<br/>`GET /api/wallets/:id/fills` | 钱包看板（4s 缓存，合并 `markPx` 与 `userAbstraction`）与成交历史（8s 缓存，无时间筛选走 `userFills`、带时间范围走 `userFillsByTime`，统一归一化按 `time DESC` 倒序分页） |
-| **F4** | `GET /api/tasks/:id/comparison` | 对比集合严格取 `union(leader 主永续持仓, followed_coins, locked_coins)`（不混入非跟随手动币种），输出 `leaderPos`、`targetPos`、`followerPos`、`delta`、`isLocked` |
-| **F5** | `GET /api/logs` | 执行日志分页筛选（`?taskId=&walletId=&coin=&result=&page=&pageSize=`），UI 映射题目标准中文标签 |
-
----
-
-## 5. 跟单规则与关键机制实现
-
-### 5.1 实时跟单与幂等对账时序图（Sequence Diagram）
-
-下图展示一次 Leader 成交唤醒（或 25s 定时/改参触发）从信号合并、互斥锁获取、最新链上状态拉取、纯函数算单，到「减仓快车道 vs 开加仓门控」下单与审计落库的完整时序：
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant HL as Hyperliquid L1
-    participant Hub as LeaderDataHub
-    participant Rec as Reconciler
-    participant Calc as Calculator
-    participant Adp as HLAdapter
-    participant DB as SQLite WAL
-
-    HL-->>Hub: WS userFills 增量推送 (首行丢弃 isSnapshot)
-    Hub->>DB: 若成交后仓位归零且 time >= locked_at 立即删除 locked_coins
-    Note over Hub: 200ms 微批防抖 (600ms maxWait) + 清空 cache 与 inFlight
-    Hub->>Rec: 唤醒 reconcileCoin (或由 25s 定时 / 改参 / 启动触发)
-
-    Rec->>Rec: 获取 (walletId, coin) 锁 (若忙则置 pendingDirty 合并返回)
-    par 并行拉取最新链上真相
-        Rec->>Hub: Single-Flight 拉取最新 Leader 仓位 (失败则直接中止本轮)
-        Rec->>Adp: 直连 /info 拉取最新 Follower 仓位与净值 (绕过看板缓存)
-    end
-    Rec->>DB: 二次核验任务仍为 running 并更新 locked / followed_coins
-
-    Rec->>Calc: planOrder(L_c, F_c, taskParams, meta, midPx)
-    Calc-->>Rec: 返回调仓计划 (noop / skip / reduceOnly平减仓 / 开加仓 / 两步反手)
-
-    alt Phase A 风险退出快车道 (reduceOnly 平仓 / 减仓 / 反手第 1 腿)
-        Note over Rec,Adp: 永久豁免失败退避与资金排队，立即释放保证金
-        Rec->>Adp: 提交 reduceOnly IOC 单 (单例 Nonce + cloid)
-        Adp->>HL: POST /exchange order
-        HL-->>Adp: 返回成交回执 (filled / partial)
-    else Phase B 风险增加通道 (新开仓 / 加仓 / 反手第 2 腿)
-        Note over Rec,Adp: 检查退避窗口 + 获取 per-walletId 资金门控串行提交
-        opt 首次开仓或反手换向
-            Rec->>Adp: updateLeverage (同步全逐仓与 min 杠杆)
-        end
-        Rec->>Adp: 提交 IOC 限价单 (买 FLOOR / 卖 CEIL + cloid)
-        Adp->>HL: POST /exchange order
-        HL-->>Adp: 返回 filled / partial 或业务拒单原始错误
-    end
-
-    Rec->>DB: 写入 execution_logs (含延迟、滑点 bps、cloid) 并更新退避状态
-    Note over Rec: 释放锁，若 pendingDirty 为真则缓冲 200ms 重跑一轮
-```
-
-### 5.2 各规则实现细节
-
-1. **目标仓位、向零取整（`trunc_sz`）与退市/异常行情防护**
-   - 过滤 `meta.universe` 中 `isDelisted === true` 的退市合约（但若 follower 仍有历史残仓且目标为 `0` 则允许平仓），并校验 `markPx > 0`（防止极端异常行情除零）。
-   - 全部使用 `decimal.js` 计算：$T_c = \operatorname{trunc}_{sz}(L_c \times r)$，舍入模式为 `Decimal.ROUND_DOWN`（严格向零截断），避免放大敞口。
-   - **单币种名义价值上限**：若 $|T_c| \times \text{markPx} > \text{maxNotionalUsd}$，将数量截断至 $\operatorname{trunc}_{sz}(\text{maxNotionalUsd} / \text{markPx})$ 并保留原方向符号，同时在执行日志 `reason` 中记录截断前后的目标值。
-
-2. **IOC 价格与数量精度（严格滑点边界舍入 + 大额整数价格防科学计数法）**
-   - 买入限价上限 = `midPx * (1 + maxSlippage)`，卖出限价下限 = `midPx * (1 - maxSlippage)`（若 `allMids` 缺失该币种则回退 `markPx`，两者皆无则安全跳过），订单类型 `tif: "Ioc"`。
-   - **价格格式化（严禁使用 JS `.toPrecision()` 防止输出 `"1.05e+5"` 科学计数法导致拒单）**：
-     - 当价格 `>= 100000`（如 BTC > \$100,000）时：5 位有效数字无法容纳小数，而 HL 规定**任意位数的整数价格总是合法**，因此直接按买单 `ROUND_FLOOR`、卖单 `ROUND_CEIL` 取整为纯整数字符串（如 `"106486"`），既合法又保留最高精度。
-     - 当价格 `< 100000` 时：允许小数位 `decimals = max(0, min(6 - szDecimals, 5 - floor(log10(price)) - 1))`，使用 `Decimal.toFixed(decimals, ROUND_FLOOR | ROUND_CEIL)`（买单向下 `ROUND_FLOOR`、卖单向上 `ROUND_CEIL`，绝对不突破用户设定的最大滑点边界），最后去除小数尾随零（如 `"95000.50"` -> `"95000.5"`）。
-   - 数量按 `szDecimals` 向零截断（`Decimal.toFixed(szDecimals, ROUND_DOWN)`）并去尾随零。
-
-3. **最小下单金额（\$10 门槛与全平豁免）**
-   - 任务配置校验要求 `maxNotionalUsd >= 10`（避免配置低于协议最小下单额导致永久跳过）。
-   - 正常开/加/减仓时，若 $|\Delta_c| \times \text{markPx} < 10$，跳过下单并在执行日志记录 `skipped (below_min_notional)`。
-   - **例外（全平不留残仓）**：当目标仓位 $T_c = 0$ 且 follower 当前持仓 $F_c \neq 0$ 时，豁免 \$10 门槛，按 $|F_c|$ 全额下 `reduceOnly: true` IOC 单平净。
-
-4. **反手策略：选择「先平后开（Two-Step）」与分腿日志**
-   - 当 $F_c$ 与 $T_c$ 异号（多翻空或空翻多）时，采用**两步法**：
-     1. Leg 1：下 `reduceOnly: true` IOC 单全平 $|F_c|$，释放原有保证金，独立记一条执行日志（`flip_leg1_close`）。
-     2. 校验 Leg 1 成交回执确认旧仓清零（剩余误差 $\le 10^{-\text{szDecimals}}$）后，按 leader 新方向更新杠杆与保证金模式，再下 Leg 2 开出 $|T_c|$ 并独立记第二条执行日志（`flip_leg2_open`；若 $|T_c| \times \text{markPx} < 10$ 则仅完成平仓并记 `skipped`）。
-   - **取舍理由**：相比一笔穿越零点，两步法仅多 ~200–300ms 延迟（远低于 10s 要求），但能避免保证金紧张或杠杆变更时整单被拒导致旧方向残仓未平的问题，且分腿记录保留每笔订单独立的 `cloid` 与成交状态。
-
-5. **杠杆与保证金模式**
-   - 在某币种首次开仓前（$F_c = 0$ 且即将开仓，含两步法反手 Leg 2 前），读取 leader 该币种的杠杆倍数和保证金模式（全仓/逐仓），设置 follower 为 `min(leaderLev, task.maxLeverage, assetMeta.maxLeverage)` 且保证金模式与 leader 一致。
-   - **手动挂单冲突容错**：若 follower 在该币种存在手动未成交挂单导致 HL 拒绝切换全仓/逐仓模式，记录 HL 原始警告并回退仅更新当前模式下的杠杆倍数（或安全记入日志交由下轮重试），不中断整个对账循环。
-
-6. **锁定与解锁（`locked_coins`）+ 跟随币种隔离（`followed_coins`）+ 防环路校验**
-   - **防自跟单与循环跟单**：创建/编辑任务或钱包时强制校验 `leaderAddress` 不得等于系统中任何 follower 钱包地址，防止自己跟自己（`A -> A`）或交叉循环（`A -> B -> A`）引发仓位死循环放大爆仓。
-   - **锁定快照**：任务在 `stopped -> running` 转换时，若为「只跟新单（`new_only`）」模式，先拉取 leader 当前持仓（拉取失败则拒绝启动），并在同一 SQLite 事务中将 leader 非零主永续币种写入 `locked_coins`。`paused -> running`（恢复）不会重新锁定。F4 跟单对比页对锁定币种显示有效目标为当前持仓（偏差为 `0`）并高亮标记「已锁定」。
-   - **防快照误解锁 + 防抖前同步解锁**：WS `userFills` 回调**第一行强制丢弃 `data.isSnapshot === true` 的历史快照消息**（包括首次连接与每次断线重连后的快照重推，严防几天前的历史平仓记录误解锁当前锁定币种）；对真实增量成交，**在进入 200ms 防抖器之前**结合 `fill.time >= locked_at` 同步检查 `startPosition + signedFillSz === 0`，一旦归零即刻删除 `locked_coins`，确保 100ms 内「平仓并立刻重开」也不漏解锁（AC-11）；停机重启后 `startup` 对账见 `L_c === 0` 同样自动解锁（AC-14）。
-   - **非跟随币种保护**：持久化维护 `followed_coins(task_id, coin)`。仅当非锁定币种 $L_c \neq 0$ 时加入 `followed_coins`，仅当 $L_c = 0$ 且 $F_c = 0$ 时移除。因此 follower 钱包上自己手动持有的非跟随币种永远不会被误平，同时 `stop(closePositions: true)` 也能精确只平跟随币种。
-
-7. **控制面/数据面互斥、同钱包「先平后开」资金调度与竞态防护**
-   - **控制面 Per-`taskId` 生命周期锁**：串行化同一任务的 `start / pause / resume / stop / patch / deleteWallet` API 操作，消除异步拉取 leader 快照期间双击启动或「启动与停止并发交错」导致的状态覆盖。
-   - **WS 200ms 微批防抖 + 600ms `maxWait` 上限**：按 `(leaderAddress, coin)` 做 200ms 尾沿防抖合并拆单，同时设置 **600ms 最大等待上限（`maxWait`）**——即使 leader 连续十几秒高频扫单，也不会把防抖计时器无限推迟超过 10 秒时限（AC-05），并保留本批次首笔成交时间戳计算真实跟单延迟。
-   - **数据面 Per-`(walletId, coin)` 互斥锁 + `pendingDirty`**：同一钱包同一币种在途调仓时，新触发仅置 `pendingDirty = true`；若本轮发生真实成交且需重跑，缓冲 **200ms** 后直连 `/info`（严禁读看板缓存，且下单后主动失效该钱包看板缓存）再跑一轮，杜绝因读到旧仓位而重复下单。
-   - **同钱包多币种资金调度（「先释放、后占用」+ 开加仓串行门控）**：
-     - 当同一钱包多币种同时触发调仓（如启动同步、修改比例、定时全量对账或多币种并发成交）时，**第一阶段优先并发执行所有 `reduceOnly` 减仓/平仓单**（走风控快车道，零排队立即释放保证金）；**第二阶段对占用新保证金的开仓/加仓单通过轻量级 `per-walletId` 资金门控串行提交**（单笔仅 ~150ms，不同钱包 A/B/C 之间仍完全并行）。
-     - 这一设计既彻底消除了「同钱包多币种同时读到同一份可用余额并发抢占保证金、或新开仓跑在旧平仓前面误报余额不足」的竞态，又保留了真实余额不足时由 HL 链上原子拒单并返回原始错误触发 AC-18 退避的准确性。
-   - **Single-Flight 缓存与在途指针同时失效**：WS 成交触发 `leaderHub.invalidate(leaderAddress)` 时，同时清空已完成缓存与正在飞行中的 `inFlight` 指针，防止误复用成交前发出的过期在途请求。
-   - **双重状态核验**：`reconcileCoin` 在拿到互斥锁并完成异步行情拉取后，再次从 SQLite 核验钱包仍存在且 `task.status === 'running'`（非 `stop_close`），杜绝「点击停止平仓瞬间在途开仓单落单」的竞态。
-
-8. **主账户/子账户/API Wallet 四态校验、账户抽象兼容、单例 Nonce 与幂等键（`cloid`）**
-   - **主账户 / 子账户 / API Wallet 链上四态防呆校验**：保存钱包时先调 `/info` `userRole(address)`：
-     1. 若 `role === 'agent'`：用户误将 **API Wallet 地址**填入了主地址栏，直接 `400` 明确提示改填主账户或子账户地址（拦截最常见的新手配置错误）。
-     2. 若 `role === 'subAccount'`（HL 子账户无独立私钥，归属 `data.master`）：核验签名私钥属于 `data.master` 或其未过期授权 Agent（`extraAgents.validUntil > now`），并自动标记该钱包在 `/exchange` 下单与改杠杆时附带 `vaultAddress: wallet.address`。
-     3. 若 `role === 'user'`（标准主账户）：核验签名私钥等于主账户自身或其未过期授权 Agent，`vaultAddress` 留空。
-     4. 若运行期 API Wallet 过期或被用户在官方前端吊销（HL 返回 `does not exist`），立即记入明确鉴权错误日志并进最大退避。
-   - **账户抽象口径兼容（AC-02）**：查询看板时结合 `/info` `userAbstraction` 判断账户模式（`default` 标准隔离账户 vs `unifiedAccount` / `portfolioMargin` 统一保证金账户），按对应模式读取 `clearinghouseState` 与 `spotClearinghouseState`，避免统一账户下重复累加或漏计现货 USDC 抵押品；成交历史对 `userFills`（倒序）与 `userFillsByTime`（正序）统一归一化为 `time DESC` 排序后再分页。
-   - **进程级单例 Per-Signer 单调 Nonce**：Hyperliquid 按签名地址维护最近 100 个最大 Nonce 的滑动窗口。每次下单按需构建 `ExchangeClient` 时，强制注入进程级单例 `NonceManager`（按 `signerAddress` 维护 `nextNonce = Math.max(Date.now(), lastNonce + 1)`），确保同钱包多币种（或同主账户下多子账户共享同一 API Wallet）并发下单零 Nonce 碰撞。
-   - **客户端幂等键（`cloid`）**：每笔下单生成 128-bit 十六进制 `cloid` 传给 HL 并落入执行日志，便于链上回溯与防重。
-
-9. **回执精细判定、减仓豁免退避、强平/停止平仓兜底与日志去噪**
-   - **成交 vs 部分成交精确判定与延迟防负值（F5）**：HL 对 IOC 完全成交与部分成交均返回 `{ filled: { totalSz, ... } }`，代码显式比对 `Decimal(totalSz) < Decimal(requestedQty)` 区分记录 `partial` 与 `filled`；延迟统一取 `Math.max(0, submitTs - firstFillTs)`，消除容器与交易所微小时间漂移产生的负数毫秒。
-   - **Leader 强平与 ADL 覆盖（3.5 节）**：标准订单簿强平直接推送 `userFills` 秒级跟随平仓；即使触发 HL Backstop Liquidation（直接划转 HLP 清算金库而无常规撮合成交推送）或自动减仓（ADL），25 秒定时对账通过 `clearinghouseState` 与 `followed_coins` 比对也会自动将 follower 同步平仓。
-   - **停止并平仓（`stop(closePositions: true)`）即时重试兜底（AC-15）**：任务切为 `stopped` 后不再参与定时对账，为防止单次 IOC 因瞬时插针部分成交留残仓，`stop` 流程对每个 `followed_coins` 内置最多 **3 次即时补平重试**（间隔 500ms 刷新最新仓位与中间价），确认 `F_c === 0` 后清理并返回平仓明细。
-   - **Leader 读取失败绝不误平仓**：所有外部 HTTP 请求均设 **8–10 秒硬超时（`AbortSignal.timeout`）**；拉取 leader 状态超时或异常时，直接中止本轮并记录 `skipped (leader_fetch_failed)`，绝不将失败视作 `L_c = 0`。
-   - **单 WS 连接多路复用 + 心跳看门狗**：所有活跃 leader 共享 **1 条** WebSocket 连接动态增删 `userFills` 订阅（活跃不同 leader 地址上限校验 ≤ 10）；每 30 秒发送 `{"method":"ping"}`，60 秒无响应强制断开重连并触发全量对账补漏。
-   - **优先级权重限流（Token Bucket）**：针对 HL `1200 weight/min` 限频，进程内按**交易/对账 > 看板查询**分配配额；剩余配额低于 20% 时看板自动降级读缓存，死保交易链路不触发 429。
-   - **减仓/平仓永久豁免退避 + 分级错误退避 + 定时跳过日志去噪**：
-     - **风控铁律（减仓永不退避）**：退避检查置于 `calculator.planOrder` 之后——**凡是 `reduceOnly: true`（减仓、全平、反手 Leg 1 平仓）的风控退出单，无条件豁免失败退避**！绝不因先前「保证金不足加仓失败」的退避锁，阻断后续行情暴跌时的跟随止损/平仓。
-     - **分级退避**：IOC 未吃单或瞬时网络超时**不进长退避**（下轮 25s 定时对账立即补齐）；确定性开/加仓拒单（如 `Insufficient margin`，AC-18）进入 `30s -> 60s -> 120s -> 300s -> 600s` 指数退避，参数变更或停止平仓时绕过退避，成交后清零。
-     - **日志去噪（AC-19）**：事件触发（`ws_fill / param_change / startup / stop_close`）的每次跳过均完整落库；而 25 秒定时对账遇到状态完全未变的重复跳过（如同一 `< $10` 微小偏差或同一退避窗口内）按指纹去重，既完整保留每次真实触发记录又防止每小时刷出上百条重复噪音。
-
-### 5.3 核心状态机（State Diagrams）
-
-#### 跟单任务生命周期状态机
-
-```mermaid
-stateDiagram-v2
-    direction LR
-
-    [*] --> Stopped : 创建任务
-
-    Stopped --> Running : POST /start
-    Stopped --> Stopped : PATCH 全量参数
-
-    Running --> Running : PATCH 热更新比例或风控
-    Running --> Running : 容器重启自动恢复
-    Running --> Paused : POST /pause
-    Running --> Stopped : POST /stop 或回撤熔断
-
-    Paused --> Running : POST /resume
-    Paused --> Stopped : POST /stop
-
-    note right of Stopped
-        允许修改 leader 与 mode
-        stop 可选 3 次重试全平跟随仓位
-    end note
-
-    note right of Running
-        启动时 new_only 拍锁定快照
-        resume 恢复时不重新锁定
-    end note
-```
-
-#### 单币种锁定与跟随状态机
-
-```mermaid
-stateDiagram-v2
-    direction LR
-
-    [*] --> Untracked
-
-    Untracked --> Locked : new_only 启动时已有仓位
-    Locked --> Untracked : Leader 仓位归零解锁
-
-    Untracked --> Followed : sync 启动或新开仓
-    Followed --> Followed : 正常加减仓与偏差修复
-    Followed --> Closing : Leader 归零或任务停止平仓
-
-    Closing --> Closing : 部分成交等待补平
-    Closing --> Untracked : Follower 确认清零移除
-```
-
----
-
-## 6. 数据持久化、表结构与安全设计
-
-### 6.1 SQLite 持久化与事务策略
-
-- **启动参数（每次打开连接自动执行）**：`PRAGMA journal_mode = WAL`、`PRAGMA synchronous = FULL`、`PRAGMA busy_timeout = 5000`。
-- **目录级挂载与优雅关闭**：`docker-compose.yml` 挂载完整目录卷 `/app/data`（确保 `app.db`、`app.db-wal`、`app.db-shm` 一致落盘），监听 `SIGTERM`/`SIGINT` 停掉对账循环并调用 `db.close()` 触发 WAL checkpoint。
-- **无外键约束 + 显式应用层事务**：不开启数据库级 `ON DELETE CASCADE`。删除钱包时在 `repo.ts` 的 `withTransaction`（`BEGIN IMMEDIATE`）中显式清理 `locked_coins`、`followed_coins`、`copy_tasks`、`wallets`；而 **`execution_logs` 作为只追加审计日志永久保留**（冗余 `wallet_name` 快照，删除钱包后历史日志依然完整可读）。
-
-### 6.2 逻辑表关系图（ER Diagram）
-
-> 注：下图连线为**应用层维护的逻辑关系**（非 SQLite 数据库级外键约束）。
-
-```mermaid
-erDiagram
-    WALLETS {
-        integer id PK
-        text name
-        text address UK "Master or SubAccount"
-        integer is_subaccount "1 injects vaultAddress"
-        text encrypted_private_key "AES-256-GCM"
-        text iv "12B random IV"
-        text auth_tag "16B GCM tag"
-        integer created_at
-        integer updated_at
-    }
-
-    COPY_TASKS {
-        integer id PK
-        integer wallet_id UK "Ref wallets.id"
-        text leader_address "Leader 0x address"
-        text mode "sync or new_only"
-        text sizing_mode "fixed_ratio or equity_ratio"
-        text ratio "Decimal string"
-        text max_notional_usd "Per-coin cap"
-        text max_total_notional_usd "Optional wallet cap"
-        text max_drawdown_pct "Optional HWM breaker"
-        text max_price_drift_pct "Optional anti-chase"
-        text coin_whitelist "Optional JSON list"
-        text coin_blacklist "Optional JSON list"
-        text peak_equity_usd "Tracked peak equity"
-        integer max_leverage "Max leverage"
-        text max_slippage "Default 0.01"
-        text status "running, paused, stopped"
-        integer created_at
-        integer updated_at
-    }
-
-    LOCKED_COINS {
-        integer task_id PK "Ref copy_tasks.id"
-        text coin PK "Perp symbol"
-        integer locked_at
-    }
-
-    FOLLOWED_COINS {
-        integer task_id PK "Ref copy_tasks.id"
-        text coin PK "Perp symbol"
-        integer added_at
-    }
-
-    EXECUTION_LOGS {
-        integer id PK
-        integer task_id "Immutable ref"
-        integer wallet_id "Immutable ref"
-        text wallet_name "Snapshot"
-        text trigger_source "Trigger enum"
-        text coin
-        text pos_before "Signed decimal"
-        text target_pos "Signed decimal"
-        text side "buy, sell, null"
-        text order_qty "Unsigned decimal"
-        text result "Order outcome"
-        text reason "Error or skip note"
-        text leader_px "Leader ref px"
-        text avg_fill_px "Follower avgPx"
-        text slippage_bps "Slippage in bps"
-        integer latency_ms "Submit minus fill ms"
-        text cloid "128-bit hex ID"
-        integer created_at
-    }
-
-    WALLETS ||--o| COPY_TASKS : "1 to 1 app tx"
-    COPY_TASKS ||--o{ LOCKED_COINS : "1 to N app tx"
-    COPY_TASKS ||--o{ FOLLOWED_COINS : "1 to N app tx"
-    WALLETS ||--o{ EXECUTION_LOGS : "1 to N audit"
-    COPY_TASKS ||--o{ EXECUTION_LOGS : "1 to N audit"
-```
-
-### 6.3 五张核心表结构说明
-
-| 表名 | 主键 / 索引 | 核心用途与不变量 |
-| :--- | :--- | :--- |
-| **`wallets`** | `PK(id)`, `UNIQUE(address)` | 存储 follower 主账户/子账户地址、`is_subaccount` 标记（为 `1` 时下单自动注入 `vaultAddress`）与 AES-256-GCM 加密后的 API Wallet 私钥。 |
-| **`copy_tasks`** | `PK(id)`, `UNIQUE(wallet_id)` | 每个 follower 钱包绑定一个跟单任务配置与运行状态（`running`/`paused`/`stopped`）；金额/比例均用 `TEXT` 存十进制字符串避免精度丢失。 |
-| **`locked_coins`** | `PK(task_id, coin)` | 持久化「只跟新单」模式下启动时锁定的 leader 已有持仓币种；归零即删，停机重启不丢（AC-04 / AC-11 / AC-14）。 |
-| **`followed_coins`** | `PK(task_id, coin)` | 持久化当前任务已接管跟随的币种集合；仅当 `L_c === 0` 且 `F_c === 0` 时移除，保证非跟随币种永不被误平（AC-09 / AC-15 / 3.5 节）。 |
-| **`execution_logs`** | `PK(id)`, `IDX(task_id, created_at DESC)` | F5 全量执行审计日志（只追加不级联删，启动时可按最近 10,000 条滚动清理控体积）；支持按任务/钱包/币种/结果分页查询（AC-19）。 |
-
-### 6.4 安全设计
-
-- **私钥全链路零明文（AC-20）**：
-  - 自动生成 `/app/data/.master.key` 时采用**临时文件写入（权限 `0600`）+ 原子 `rename`**，防止进程崩溃留下半截损坏密钥文件；配置 `.gitignore` 与 `.dockerignore` 强制排除 `.env`、`data/`、`*.db*`、`*.key`，杜绝本地调试密钥或数据库被误提交或打包进 Docker 镜像层。
-  - 落库前使用 **AES-256-GCM**（每行独立 12 字节随机 IV + AuthTag）加密；启动时执行主密钥自检，密钥不匹配直接 Fail-Fast。
-  - 私钥格式解析与 `privateKeyToAccount` 统一包裹无回显 `try/catch`（异常仅抛通用提示 `"Invalid private key format"`，严防底层库把非法输入带进 `err.message` 写入日志）。
-  - 仅在下单瞬间于内存解密构建签名器，修改/删除钱包立即失效旧签名器。
-  - API 返回严格白名单投影（不含任何密钥字段）并设置 `Cache-Control: no-store`；Pino 日志配置 `redact` 且关闭请求体打印。
-- **网络、容器权限与本地安全防护**：
-  - Dockerfile 在切换非特权 `USER node` **之前**预先创建 `mkdir -p /app/data && chown -R node:node /app/data`（确保 Docker 初始化命名卷 `hl-data` 时自动继承 `node` 属主权限，避免首次启动 `EACCES` 崩溃影响 AC-01）。
-  - 端口默认绑定 `127.0.0.1:3000`；同源托管无通配符 CORS；所有写接口强制 `Content-Type: application/json`，校验 `Host` 白名单（`127.0.0.1` / `localhost`）、校验 `Origin` 同源并拦截 `Sec-Fetch-Site: cross-site` 请求，无死角防范本地 CSRF 与 DNS Rebinding 攻击（同时保持本地 `curl` 调试无阻碍）。
-  - 若配置 `ACCESS_PASSWORD`，对双方做固定长度 SHA-256 摘要后执行 `crypto.timingSafeEqual` 恒定时间比对，避免密码长度侧信道泄露。
-
-### 6.5 并发跟单下的账户资金准确性与安全控制体系
-
-系统通过**「链上单一真相源 + 应用层五道资金护栏」**保障并发交易下的金额准确与本金安全：
-
-1. **不在本地维护“影子余额账本”，以 HL 链上清算引擎为唯一资金真相源**：合约账户的可用保证金受实时未实现盈亏、每小时资金费率、手续费和手动操作影响时刻变化；本地数据库若自建余额扣减账本必然发生漂移。所有真实扣款与保证金充足性最终由 HL L1 撮合清算引擎按区块共识顺序原子校验，物理上杜绝双花或非法透支。
-2. **总目标封顶而非单笔封顶（防并发累加超限）**：`maxNotionalUsd` 约束作用于**币种目标总持仓 $T_c$**（而非单次增量 $\Delta_c$），配合 `Per-(walletId, coin)` 锁与直连重查最新 `clearinghouseState`，无论并发触发多少次，单币种总敞口永远被硬钉在 `maxNotionalUsd` 以内（AC-17）。
-3. **同钱包多币种「先平后开」+ 开加仓串行门控（防保证金并发踩踏）**：多币种并发调仓时，`reduceOnly` 减/平仓单优先并发执行释放资金，占用保证金的开/加仓单经 `per-walletId` 门控有序提交，避免多币种同毫秒读同一份余额盲目并发抢单，同时确保减仓止损通道永远零阻塞。
-4. **单向保守精度与 `reduceOnly` 物理防反向**：数量计算一律 `ROUND_DOWN` 向零截断（绝不放大杠杆与敞口）；IOC 买价 `ROUND_FLOOR`、卖价 `ROUND_CEIL`（成交成本绝不越过 `maxSlippage` 上界）；所有平/减仓强制携带 `reduceOnly: true`，即使并发与手动平仓撞车，交易所底层也绝不会误开反向仓位。
-5. **账户级爆炸半径隔离**：API Wallet 权限物理锁死无法提现；支持 HL 子账户（`subAccount` + `vaultAddress`）实现单跟单任务独立资金池隔离；多钱包间 `Promise.allSettled` 隔离，单钱包余额不足（AC-18）绝不波及其他钱包。
-
-### 6.6 个人实盘生产级增强体系（「默认旁路保验收 + 实盘开启保本金」）
-
-为满足**个人真金白银 7×24 小时无人值守跟单**的生产标准，系统在核心引擎之上内置 6 项实盘风控与运维能力。**所有扩展风控字段默认均为 `fixed_ratio` / `null`（不启用）**，确保考官按默认参数验收 AC-01 ~ AC-20 时零干扰，而在个人实盘时可按需一键开启：
-
-1. **按资金净值比例跟单（`sizing_mode = 'equity_ratio'`，防 Leader 充钱导致跟单方被动高倍爆仓）**：
-   - 固定数量比例（`fixed_ratio`）在 Leader 突然向账户大额充值并按新本金开仓时，会导致小资金跟单钱包有效杠杆暴增爆仓。
-   - 开启 `equity_ratio` 后，动态计算有效比例 $r_{\text{eff}} = (\text{Follower 账户净值} / \text{Leader 账户净值}) \times \text{风险系数}$，使跟单钱包的真实杠杆风险始终与 Leader 严格对齐。
-2. **单钱包总敞口上限（`max_total_notional_usd`）+ 币种白/黑名单 + 防追高保护（防小币种杀猪盘）**：
-   - **总敞口硬顶**：防止单币种上限 \$1,000 合法、但 Leader 同时开 30 个币种把全仓总敞口顶到 \$30,000 爆仓；超总上限时仅允许减/平仓，禁止新开/加仓。
-   - **流动性过滤与防追高（`coin_whitelist` / `coin_blacklist` / `max_price_drift_pct`）**：实盘可锁定仅跟 `BTC/ETH/SOL/HYPE` 等高流动性主力币，或开启价格偏离保护——当盘口 `midPx` 相比 Leader 成交价已恶化超过阈值（如小币种瞬间拉盘插针猎杀跟单者）时拒绝追高接盘。
-3. **高水位最大回撤熔断（`max_drawdown_pct`）+ 全局一键紧急全平（Kill Switch）**：
-   - 实时追踪任务运行期间账户净值高水位（`peak_equity_usd`）；一旦净值回撤触及阈值（如 `15%`），立即自动触发**硬熔断**：将任务置为 `stopped`、对全部 `followed_coins` 执行 3 次重试 `reduceOnly` 紧急清仓、写入最高优日志并推送告警。
-   - 控制台顶部提供带二次确认的**「全局紧急全停并全平」**按钮（`POST /api/emergency/kill-all`），极端行情 2 秒内一键切断所有钱包敞口。
-4. **跟单质量实盘监控（滑点 bps 与延迟统计，识别“不可跟的高频刷单 Leader”）**：
-   - 每次成交自动记录 `leader_px`、HL 回执真实成交均价 `avg_fill_px` 与相对滑点 `slippage_bps`（基点），统计平均滑点、P50/P95 延迟与成交率。实盘跑 10–20 单即可量化判断某 Leader 是否因高频吃单手续费+滑点损耗而不适合跟随。
-5. **7×24 本地无人值守看门狗与主动告警（Telegram / Webhook）**：
-   - **宿主机休眠/时钟跳变检测**：在个人 Mac 上跑 Docker 最怕合盖休眠导致停跟及唤醒后虚拟机时钟漂移拒单。定时循环内置墙钟跳变检测（25s 周期实际耗时 `> 45s` 立即触发 `SYSTEM_STALL` 告警、强制重连 WS 并做全量对账校准）。
-   - **API Wallet 临期预警**：周期性检查 `extraAgents.validUntil`，在签名密钥到期前 **48 小时**提前在页面横幅与 Telegram 发出续期预警，绝不等到盘中失效才发现。
-   - **关键异常推送（60s 同类限频防轰炸）**：回撤熔断、余额不足/鉴权拒单、仓位偏差持续 > 90 秒未修复、WS 断连超 60 秒均即时推送手机通知。
-6. **实盘密钥分离与 SQLite 每日自动热备**：
-   - 个人实盘通过外部环境变量注入离线备份的 `ENCRYPTION_KEY` + 强 `ACCESS_PASSWORD`（使主密钥与 `/app/data` 数据卷物理分离）；每日自动调用 SQLite 在线备份保留最近 7 天快照（`/app/data/backups/`，权限 `0600`）。
-
----
-
-## 7. 单元测试与验证命令
+| `HL_NETWORK` | `mainnet` | `mainnet` 或 `testnet`；切换后需重启容器 |
+| `PORT` | `3000` | Compose 映射到宿主机的端口（容器内固定监听 3000） |
+| `ENCRYPTION_KEY` | 空 | 32 字节（64 位十六进制）AES-256 主密钥。留空时首次启动自动生成并保存到 `/app/data/.master.key`（权限 `0600`），并记录脱敏的主密钥分离警告；建议显式注入并离线备份，使主密钥与数据卷分离 |
+| `ACCESS_PASSWORD` | 空 | 可选 HTTP Basic Auth 访问密码；配置后保护所有页面与 `/api/*`，并对失败尝试渐进限速；留空时启动日志记录警告 |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 空 | 可选 Telegram 告警通道，两者需同时配置；留空不启用 |
+| `ALERT_WEBHOOK_URL` | 空 | 可选通用 Webhook 告警通道（POST JSON）；留空不启用 |
+| `ALERT_TIMEOUT_MS` | `3000` | 单次告警 HTTP 请求超时毫秒数（100–30000） |
+| `ALERT_THROTTLE_MS` | `60000` | 相同事件 key 的告警节流窗口毫秒数（0–3600000） |
+| `BACKUP_DIR` | 空（默认 `data/backups`） | SQLite 热备目录；相对路径按进程工作目录解析，Compose 默认落在数据卷 `/app/data/backups` |
+| `BACKUP_RETENTION_DAYS` | `7` | `app-YYYYMMDD-HHmmss.db` 备份保留天数，超期匹配文件自动清理 |
+| `BACKUP_INTERVAL_MS` | `3600000` | 备份检查周期毫秒数（1000–86400000）；启动时若最近备份超过 24h 或不存在则立即补备 |
+| `HOST` | `127.0.0.1` | 本地直接运行时的监听地址；Docker Compose 内固定为 `0.0.0.0`（宿主机发布端口仍绑定 `127.0.0.1`） |
+
+`.env.example` 不包含任何真实密钥。
+
+### 2.3 本地开发
 
 ```bash
-npm test
+npm ci
+npm run dev          # 同时启动服务端（3000）与 Vite 前端（5173，/api 代理到 3000）
+# 或
+npm run build && npm run start --workspace @hl-copy-trader/server   # 构建后由服务端同源托管 web/dist
 ```
 
-单元测试覆盖：
-- `calculator.test.ts`：目标仓位与向零取整、单币种上限截断、\$10 最小下单额与 `T_c = 0` 全平豁免、加减仓 `reduceOnly` 判定、两步法反手拆单、HL 5 位有效数字 + `6 - szDecimals` 价格格式化。
-- `crypto.test.ts`：AES-256-GCM 加解密闭环、随机 IV 唯一性、密文篡改校验。
-- `nonce.test.ts`：同毫秒高并发下的严格单调递增 Nonce 生成。
-- `mutex.test.ts`：同 `(walletId, coin)` 并发触发的互斥串行与 `pendingDirty` 合并执行。
-- `reconciler.test.ts`：基于 Mock `ExchangeAdapter` 覆盖仓位同步、只跟新单锁定/解锁、Leader 接口异常不误平仓、非跟随币种不受影响、下单失败退避隔离与停机恢复。
+常用校验命令：
+
+```bash
+npm run typecheck    # server + web TypeScript 检查
+npm test             # 服务端 Vitest 离线测试
+npm run build        # 编译 server 与构建 web 静态资源
+```
 
 ---
 
-## 8. 已知限制、取舍说明与未完成项
+## 3. 技术栈与代码结构
 
-1. **手动操作行为说明**：follower 钱包上**非跟随币种**的仓位不会被引擎触碰；但在**跟随币种**上通过官方前端手动加减仓造成的偏差，会在下一轮定时对账（≤ 25 秒）被自动纠正回目标仓位。
-2. **运行中切换 Leader/模式**：为避免不同 leader 的 `locked_coins` 与 `followed_coins` 状态串台，要求先停止任务再修改 `leaderAddress` 或 `mode`（运行中修改返回 `409 Conflict`）；跟单比例、上限、杠杆、滑点均支持运行中热更新并立即调仓。
-3. **停机期间「平仓再重开」边界**：按题目 3.2 节规范，「只跟新单」锁定币种是否归零以当前 leader 仓位判断；若停机期间 leader 将某锁定币种平仓归零且重启前又重新开仓，重启后该币种仍保持锁定。
-4. **单机部署边界与多租户演进（为什么不引入 Redis / MQ）**：
-   - 本题为单用户、单容器部署，且跟单属于**状态收敛（折叠合并最新状态）**而非必须逐条消费的 FIFO 事件流；进程内互斥锁 + 200ms 防抖 + SQLite 延迟最低、零外部故障面，也保证 `docker compose up` 一键极速启动。
-   - 若未来演进为多用户 SaaS（百/千级钱包水平扩展），可拆分为：`WS Ingestor` -> NATS / Redis Streams -> 按 `walletId` 一致性哈希分片的多个 `Reconciler Worker`（单写者分片，无需分布式锁）+ PostgreSQL。
-5. **加分项与实盘生产级扩展规划**：
-   - **核心必含（Phase 1–4 同步落地）**：WebSocket `userFills` 单连接多路复用 + 心跳看门狗重连补漏 + 定时对账兜底；`cloid` 客户端订单幂等键。
-   - **实盘生产级风控包（Phase 5 模块化落地，默认旁路不干扰标准验收）**：按资金净值比例跟单（`equity_ratio`）、单钱包总敞口上限 + 币种白/黑名单 + 防追高价格偏离保护、高水位最大回撤自动熔断清仓 + 全局一键 Kill Switch、成交均价滑点（bps）与延迟质量统计、Telegram/Webhook 异常告警 + API Wallet 48h 临期预警 + 宿主机休眠卡顿检测。
-   - **后续可选演进**：限价挂单镜像（同步 `openOrders` 与止盈止损）、单钱包同时跟多 leader 的同币种仓位合并与归因。
-6. **UI 设计取舍**：遵循 Less is More 与 CRAP 原则实现桌面端高信息密度功能看板，优先保障数据准确性与 20 条验收用例操作效率，未做移动端小屏适配。
+| 层 | 选型 |
+| :--- | :--- |
+| 运行时 | Node.js 24（`node:24-alpine`），全局 WebSocket、内置 `node:sqlite` |
+| 后端 | Fastify 5、`@fastify/static`、Zod 4、Pino 10、`decimal.js` |
+| 交易所 | `@nktkas/hyperliquid`、`viem`（EIP-712 签名） |
+| 前端 | Vite 8、React 19、手写 CSS（无 UI 框架、无 Tailwind） |
+| 存储 | SQLite（WAL + `synchronous=FULL` + `busy_timeout=5000`），4 秒看板 / 8 秒成交查询缓存 |
+| 测试 | Vitest 5，假交易所 / 假时钟 / 内存 SQLite，全离线运行 |
+
+```text
+server/src/
+├── index.ts / app.ts / config.ts / context.ts / crypto.ts / logger.ts / startupWarnings.ts
+├── alerts/          alertNotifier.ts（Telegram / Webhook、超时、节流、脱敏）
+├── db/              schema.ts、database.ts、index.ts（事务封装 + V2 幂等迁移）
+├── http/            errors.ts、security.ts（Basic Auth / 限速 / Host / Origin / JSON / no-store）
+├── exchange/        types.ts、hlAdapter.ts、nonceManager.ts、rateLimiter.ts、
+│                    marketCache.ts、leaderHub.ts
+├── engine/          calculator.ts（纯函数）、orderIntents.ts、orderBackoff.ts、
+│                    coinSets.ts、reconcileCoordinator.ts、walletScheduler.ts、
+│                    taskRunner.ts、taskLifecycle.ts、startup.ts、runtime.ts、
+│                    executionLogs.ts、latency.ts、riskConfig.ts、priceReferenceStore.ts
+├── services/        walletService.ts、taskService.ts、dashboardService.ts、
+│                    comparisonService.ts、executionLogService.ts、
+│                    emergencyService.ts、qualityService.ts、backupService.ts、
+│                    walletHealthMonitor.ts
+└── routes/          wallets.ts、tasks.ts、dashboard.ts、comparisonLogs.ts、
+                     emergency.ts、quality.ts
+
+web/src/
+├── App.tsx          控制台壳层、导航、参考数据轮询与紧急全停二次确认弹窗
+├── api.ts           fetch 封装、V2 类型与错误文案映射
+├── format.ts        时间 / 金额 / 标签格式化
+├── ui.tsx           通用提示与状态徽章
+├── panels/          WalletsPanel、TasksPanel、DashboardPanel、
+│                    ComparisonPanel、LogsPanel、QualityPanel
+└── styles.css       响应式样式（390×844 移动端与桌面端）
+
+server/tests/        36 个测试文件，覆盖计算器、加密、DB（含 V1→V2 迁移）、日志、
+                     限频、缓存、WS 中枢、意图状态机、回执解析、调度、锁定集合、
+                     退避、V2 风控（净值/币种过滤/总敞口/防追高/回撤熔断）、
+                     TaskRunner、生命周期、启动恢复、Runtime 卡顿/WS 告警、
+                     质量聚合、紧急全停、告警器、临期监控、热备、启动告警与全部 HTTP API
+```
 
 ---
 
-## 9. 实际投入时间
+## 4. 架构与数据流
 
-> *(待项目开发与主网验收完成后按实际耗时填写)*
+### 4.1 组件拓扑
 
-| 阶段 | 预计耗时 | 实际耗时 |
-| :--- | :---: | :---: |
-| 架构设计与纯逻辑/单测 | 2.5h | - |
-| HL 适配层、缓存与安全存储 | 3.0h | - |
-| 对账引擎、并发互斥与恢复 | 3.5h | - |
-| REST API 与前端看板 | 2.5h | - |
-| Docker 化、主网实盘验收与文档 | 2.5h | - |
-| **合计** | **14.0h** | **-** |
+```mermaid
+flowchart TD
+    Browser["React 控制台（同源托管）"]
+    API["Fastify HTTP API + 安全中间件"]
+    SVC["Services：Wallet / Task / Dashboard / Comparison / Logs / Quality / Emergency"]
+    LIFE["TaskLifecycleService（每任务串行锁）"]
+    RUNNER["TaskRunner（单任务对账 + V2 风控门控）"]
+    COIN["CoinSetManager（locked / followed）"]
+    CALC["calculator 纯函数（目标 / 净值比例 / 调仓）"]
+    SCHED["WalletScheduler（先减仓后加仓）"]
+    INTENT["OrderIntentManager（SQLite 持久化意图）"]
+    ADAPTER["HLAdapter"]
+    HUB["LeaderDataHub（共享 1 条 WS）"]
+    RT["CopyRuntime（WS 成交触发 + 25s 定时 + 卡顿/断连监控）"]
+    COORD["ReconcileCoordinator（200ms 防抖 / 600ms 上限）"]
+    ALERTS["AlertNotifier（Telegram / Webhook）"]
+    BACKUP["BackupService（VACUUM INTO 热备）"]
+    HEALTH["WalletHealthMonitor（Agent 48h 临期）"]
+    DB[("SQLite WAL + backups/")]
+    HL["Hyperliquid Info / Exchange / WS"]
+
+    Browser -->|"REST /api"| API --> SVC
+    SVC --> LIFE
+    SVC --> DB
+    LIFE --> RUNNER
+    RUNNER --> COIN --> DB
+    RUNNER --> CALC
+    RUNNER --> SCHED --> INTENT --> ADAPTER --> HL
+    ADAPTER --> DB
+    HUB --> RT --> COORD --> RUNNER
+    RUNNER --> HUB
+    RUNNER --> ADAPTER
+    INTENT --> DB
+    RUNNER --> DB
+    RT --> ALERTS
+    RUNNER --> ALERTS
+    LIFE --> ALERTS
+    HEALTH --> ALERTS
+    HEALTH --> HL
+    BACKUP --> DB
+```
+
+### 4.2 一条对账调用链
+
+所有触发最终收敛到同一条「读最新真相 → 算目标 → 调仓」路径，不维护本地影子仓位或本地余额账本：
+
+1. **触发来源**：
+   - `LeaderDataHub` 收到某 Leader 的 `userFills` 增量成交 → 过滤 `isSnapshot` → 通过 `CopyRuntime` 监听器调用 `ReconcileCoordinator.markDirty(coin, ws_fill)`；
+   - `ReconcileCoordinator` 按每任务 200ms 尾沿防抖 / 600ms 最大等待合并，flush 后调用 `TaskRunner.runReconcile({ triggerSource, triggeredAt })`；
+   - `CopyRuntime` 每 25 秒对活跃任务触发 `timer` 对账；WS 重连后对相关任务触发补漏对账；实际 tick 间隔 >45s 触发 `SYSTEM_STALL` 告警、强制重连并全量补漏对账；WS 断连持续 >60s 触发 `WS_DISCONNECTED` 告警；
+   - 启动时 `StartupService` 先恢复非终态订单意图，再并行恢复 `running` 对账与 `closing` 继续平仓；`BackupService` 在启动时补备；`WalletHealthMonitor` 启动并周期检查 API Wallet 临期；
+   - 任务 `start` / `resume` / 运行中参数热更新 / `stop(closePositions)` 也会直接触发 `TaskRunner`。
+2. **读取真相**：`TaskRunner` 从 `HLAdapter` 读取 Leader 最新持仓/杠杆与 Follower 最新账户状态；任一侧读取失败或超时（`8–10s` 硬超时）即中止本轮并记录 `skipped/failed`，**绝不将读取失败当成持仓为零去平仓**。
+3. **币种集合与 V2 风控门控**：`CoinSetManager` 依据 Leader 仓位更新 `locked_coins` 与 `followed_coins`（见 5.6）；`TaskRunner` 每轮检查高水位回撤（达阈值则熔断中止本轮并异步停止平仓，见 5.12）；`equity_ratio` 模式按双方净值计算有效比例，净值不可用则安全中止本轮。
+4. **纯函数算单**：`calculator.ts` 根据 `L_c`、`F_c`、有效比例、单币种名义上限、行情与 `szDecimals` 生成调仓 legs（开/加/减/平/两步反手，或跳过原因）；随后依次执行币种白/黑名单、防追高和钱包总敞口门控（见 5.11）。
+5. **执行**：
+   - `TaskRunner` 将 legs 交给 `WalletScheduler`：**Phase A** 先等所有 `reduceOnly` 减仓/平仓 leg 结束；**Phase B** 对开/加仓 leg 逐个重新读最新仓位与算单（`replanIncrease`）后再提交，避免同钱包多币种抢占保证金和重复下单；
+   - 反手拆成 `flip_close`（reduceOnly 平旧仓）→ `syncLeverage` → `flip_open`（开新方向）两条 leg，各自独立落日志；
+   - `OrderIntentManager` 在 SQLite 中先持久化意图，再调用 `HLAdapter.placeIocOrder` 提交带 `cloid` 的 IOC 限价单；回执解析出 `filled` / `partial` / `rejected` / `unknown` 与失败分类；
+   - 成交后 `TaskRunner` 等待 Follower 仓位反映成交量再结算意图（`acked → settled`），并写入只追加的 `execution_logs`；拒单（`auth/api`）、持续偏差 >90s、回撤熔断与平仓失败会投递告警（非阻塞、失败隔离）。
+
+---
+
+## 5. 跟单规则与实现细节
+
+### 5.1 目标仓位、取整与上限
+
+- 目标仓位 $T_c = \operatorname{trunc}_{sz}(L_c \times ratio)$，全部使用 `decimal.js` 且数量按 `szDecimals` **向零截断**（`ROUND_DOWN`），避免放大敞口。
+- 单币种名义上限按**目标总持仓**约束：若 $|T_c| \times markPx > maxNotionalUsd$，将目标数量截断到 $maxNotionalUsd / markPx$ 并保留方向。配置创建时要求 `maxNotionalUsd >= 10`。
+- 仅处理主永续市场：过滤现货 `@...`、HIP-3 含 `:` 或 `/` 的市场与 `isDelisted` 合约；已退市但 Follower 仍有残仓时允许向 0 平仓。
+
+### 5.2 IOC 价格、滑点与数量精度
+
+- 订单类型固定为 IOC 限价单；买单限价 = `midPx * (1 + maxSlippage)` 向下取整（`ROUND_FLOOR`），卖单 = `midPx * (1 - maxSlippage)` 向上取整（`ROUND_CEIL`），保证不突破用户滑点边界，永不输出科学计数法。
+- 价格 ≤ 5 位有效数字且小数位不超过 `max(0, 6 - szDecimals)`；当价格 ≥ 100000 时直接输出整数价格。`midPx` 缺失时回退 `markPx`，行情仍不可用时跳过该币种。
+- 数量按 `szDecimals` 截断并去除尾随零。
+
+### 5.3 最小下单额（10 USD）与全平豁免
+
+- 正常开/加/减仓若 $|\Delta_c| \times markPx < 10$，跳过并记录 `skipped / below_min_notional`。
+- 目标仓位为 0 且 Follower 仍有仓位时，豁免 10 USD 门槛，按全部剩余数量下 `reduceOnly: true` 的 IOC 平仓单。
+
+### 5.4 杠杆与保证金模式
+
+- 在首次开仓、加仓前或反手第二腿前，读取 Leader 该币种的杠杆与全仓/逐仓模式，设置 Follower 为 `min(leaderLeverage, task.maxLeverage, assetMeta.maxLeverage)` 并尽量同步保证金模式。
+- 若因手动挂单等原因切换全仓/逐仓被拒，记录错误并回退为仅更新当前模式下的杠杆；仍失败时跳过该开仓腿，由后续对账重试。
+
+### 5.5 反手（两步法）
+
+- 当 $F_c$ 与 $T_c$ 异号时拆成两条 leg：
+  1. `flip_close`：`reduceOnly: true` IOC 单平掉旧方向仓位，独立记日志；
+  2. 确认旧仓清零后，`syncLeverage` 设置杠杆/保证金模式；
+  3. `flip_open`：按新方向开 $|T_c|$，独立记日志与 `cloid`。
+- 若反手后的新方向名义金额低于 10 USD，仅完成平仓并记录跳过开仓原因。
+
+### 5.6 锁定、跟随集合与防误平
+
+- `sync` 模式：Leader 非零主永续币种进入 `followed_coins`（由对账维护）；Leader 归零且 Follower 也为零时移除。
+- `new_only` 模式：
+  - 显式从 `stopped → running` 启动时，用服务器时间作为基准拍快照：Leader 当前非零主永续币种写入 `locked_coins` 并记录 `lock_baseline_ts`；Leader 持仓拉取失败则拒绝启动。
+  - `paused → running` 恢复不重新锁定；启动恢复不重新锁定。
+  - WS 增量成交同步检查解锁：忽略 `isSnapshot` 消息、忽略成交时间早于基线的历史成交，仅当 `startPosition + signedSize == 0` 时删除锁定（持仓翻向不解锁）。
+  - 定时对账发现 Leader 某锁定币种仓位为 0 时权威解锁；停机期间「平仓又重开」的币种重启后保持锁定（已知限制）。
+- `stop(closePositions: true)` 只遍历 `followed_coins`，不会触碰 Follower 手动持有的非跟随币种。
+
+### 5.7 控制面 / 数据面互斥与同钱包调度
+
+- 每个任务的生命周期操作（`start / pause / resume / stop / PATCH`）通过 `TaskLifecycleService` 的 per-task 串行链执行，避免双击启动或启停交错。
+- `TaskRunner` 自身对同一任务的对账轮次串行执行；`ReconcileCoordinator` 把高频触发合并为微批。
+- `WalletScheduler`：
+  - Phase A：所有减仓/平仓/反手第一腿（`reduceOnly`）优先执行并等待落定；
+  - Phase B：开/加仓/反手第二腿按钱包门控逐个执行，每次提交前 `replanIncrease` 重读最新状态；
+  - 运行中若出现新的减仓 leg，进入「减仓快车道」并丢弃尚未发送的加仓计划；
+  - 不同钱包之间互不阻塞。
+- 持久化 `order_intents` 上建有活动状态 `(wallet_id, coin)` 部分唯一索引（`prepared / submitting / acked / uncertain`），由数据库兜底保证同钱包同币种同时最多一笔在途订单。
+
+### 5.8 订单意图、`cloid` 与未知状态
+
+- 每次下单前生成 128 位十六进制 `cloid` 并先落库意图（`prepared → submitting → acked / uncertain / rejected → settled`）。
+- 交易所回执：
+  - 比较 `totalSz` 与请求数量 `qty` 判定 `filled` / `partial`；
+  - 业务错误按 `auth / duplicate_cloid / rate_limit / transport / api / unexpected` 分类；重复 `cloid` 视为 `uncertain`，鉴权拒单视为 `rejected + auth`；
+  - `uncertain` 使用买方用户地址 + `cloid` 调用 `orderStatus` 查证；若返回 `unknownOid`，**不视为未下单**。
+- **默认禁止自动重放**（`allowCloidReplay = false`）：未知状态保持 `uncertain` 等待查证/人工处理，绝不自动重发；启动时 `StartupService` 恢复并结算/查证非终态意图。
+- 延迟以 `max(0, submitTs - firstFillTs)` 计算，避免时钟漂移产生负值。
+
+### 5.9 失败退避与读取失败安全
+
+- 退避只作用于**增加风险的腿**（开/加仓/反手开仓），减仓与平仓永久豁免退避。
+- 仅确定性拒单（`api` / `auth`）进入指数退避：`30s → 60s → 120s → 300s → 600s`；`auth` 直接使用最大窗口。`uncertain / transport / rate_limit / IOC 未成交` 不进入长退避，由下轮定时对账重试；成交后清零。
+- 参数变更（`param_change`）、启动恢复与停止平仓可绕过退避（`bypassBackoff`）。
+- Leader / Follower 数据读取失败、超时、签名器不可用或币种集合失败都会中止本轮并落日志，不会误平仓。
+
+### 5.10 状态机与平仓收尾
+
+- 任务状态：`stopped ↔ running ↔ paused`，停止并平仓进入 `closing`，所有跟随币种归零后转为 `stopped`；失败时保持 `closing` 并记录 `close_error`，下次启动由 `StartupService` 自动继续平仓。
+- `closing` 流程先等待该任务未决订单意图结算/查证，再对 `followed_coins` 逐币执行最多 3 次 `reduceOnly` IOC 平仓重试（默认间隔 500ms），确认仓位归零后清理币种集合并置为 `stopped`。
+- 修改 Leader、修改模式、修改钱包地址/私钥、删除钱包等要求任务处于 `stopped`、无活动订单意图且无非零跟随仓位（服务端返回 409/明确错误）。
+- 平仓失败（含熔断触发后的自动平仓失败）会写入 `close_error` 并投递 `close_error:<taskId>` 告警；重试语义保持不变。
+
+### 5.11 V2 风控门控（默认关闭/兼容 V1）
+
+- **默认旁路**：旧任务与未传 V2 字段的新任务均为 `sizingMode=fixed_ratio`、总敞口/币种名单/防追高/回撤阈值全部 NULL，行为与 V1 一致；V1 数据库启动时幂等补列（`migrateCopyTaskColumns`）。
+- **净值比例（`equity_ratio`）**：有效比例 = `(Follower 账户净值 / Leader 账户净值) × ratio`（`ratio` 作为风险系数）；任一方净值缺失或非正时安全中止本轮并记录 `equity_unavailable`，不下单不平仓；`ComparisonService` 同样标记 `targetReason=equity_unavailable` 并展示当前有效比例。
+- **币种白/黑名单**：黑名单优先；被过滤币种只允许 `reduceOnly` 减仓腿，开/加/反手开新仓跳过并记录 `coin_filtered`；名单大小写归一化、去重，上限 100 项。
+- **单钱包总敞口上限**：在 `replanIncrease` 提交每条增加风险腿前重读账户并按最新标记价重算钱包全部永续仓位总名义，`当前总名义 + 本腿名义 > maxTotalNotionalUsd` 则跳过并记录 `max_total_notional`；任一已有仓位行情/估值不可得则保守跳过 `max_total_notional_unknown`；减仓/平仓/反手平旧仓永不受限，同轮减仓释放额度后加仓可放行。
+- **防追高**：买入不利偏移 `(midPx - refPx) / refPx`，卖出为 `(refPx - midPx) / refPx`；`refPx` 优先取 WS `userFills` 的最近成交价（`PriceReferenceStore` 由 Runtime 写入、TaskRunner 读取），缺失时回退 Leader 持仓 `entryPx`，均无则放行；超过 `maxPriceDriftPct` 仅跳过开/加/反手开新仓并记录 `price_drift_exceeded`（阈值边界相等允许），减仓永不受限。
+- 风控配置均支持运行中热更新；修改 `maxDrawdownPct` 时会重置该任务高水位（随后对账会用当前净值重新初始化）。
+
+### 5.12 回撤熔断与全局紧急全停
+
+- **高水位**：仅当任务配置了 `maxDrawdownPct` 时，每轮读取 Follower 账户后持久化/上调 `peak_equity_usd`；任务 `start` 与成功 `stop` 清空峰值（新运行周期重新初始化），`pause/resume` 保留同一周期高水位。
+- **熔断**：回撤 `(peak - currentEquity) / peak >= maxDrawdownPct` 时中止本轮所有普通调仓（禁止加仓），写入 `trigger_source=risk_breaker`、`coin=*`、`reason=max_drawdown_breaker` 审计日志并投递告警，同时异步触发 `stop(taskId, { closePositions: true })`；平仓失败保持 `closing` 与 `close_error` 与峰值，下次启动继续重试。
+- **全局 Kill Switch**：`POST /api/emergency/kill-all` 对全部 `running` / `paused` 任务并行发起停止并平仓；单任务抛错不阻断其他任务；返回 `{ results: [{ taskId, status, closeError, error? }], total, succeeded, failed }`；`succeeded` 仅统计最终 `stopped` 且无 `closeError` 的任务；无活跃任务时返回成功空摘要且不改动任何数据。
+- 控制台顶栏与任务页均提供「紧急全停」入口，点击后弹出二次确认对话框，确认后展示成功/部分失败摘要与逐任务失败原因。
+
+### 5.13 质量评估、告警与运维
+
+- **质量聚合**：`QualityService` 聚合任务全部 `execution_logs`：`orderAttempts` 仅计有 `order_qty` 且 `result ∈ filled/partial/failed` 的日志；`fillRate = (filled + partial) / orderAttempts`（无下单样本为 `null`）；`avgSlippageBps` 仅统计非空 `slippage_bps`；延迟分位数对非空 `latency_ms` 使用最近秩法 `ceil(p × n) - 1` 并取整；同时返回 `sampleSize`/`skippedCount`/时间窗口与 `updatedAt`。控制台「质量」页签每 8 秒刷新，样本 <10 显示仅供参考提示，刷新失败保留上次成功数据并显示错误。
+- **告警通道**：Telegram（需同时配置 token 与 chat id）和/或 Webhook；同 key 在 `ALERT_THROTTLE_MS` 内只发送一次，发送超时/非 2xx/异常仅记脱敏警告日志、绝不抛出到交易路径；载荷与日志对 token、完整 webhook URL、私钥及 64 位十六进制串做脱敏，不记录签名。
+- **关键事件**：`max_drawdown_breaker:<taskId>`、`order_rejected:<taskId>:<coin>:<auth|api>`、`deviation_persistent:<taskId>:<coin>`（目标与 Follower 偏差持续 >90s 发一次，修复后清除；仅 auth/api 拒单与 >90s 偏差告警，`rate_limit/transport` 等不触发拒单告警）、`close_error:<taskId>`、`agent_expiry:<walletId>`（API Wallet 授权有效期为 48h 内或已过期；主私钥/所有者自身不告警；读取失败仅记录非致命警告继续处理其他钱包）、`SYSTEM_STALL`（周期 tick 实际墙钟间隔 >45s，强制重连 WS 并对全部活跃任务补漏对账）、`WS_DISCONNECTED`（有活跃订阅且 WS 持续未连接 >60s 告警一次，恢复连接后重置断连计时）。
+- **SQLite 热备**：`BackupService` 使用 `VACUUM INTO` 写入 `app-YYYYMMDD-HHmmss.db.tmp`（单引号转义路径）→ `chmod 0600` → 原子 `rename` 为 `app-YYYYMMDD-HHmmss.db`；目录默认 `data/backups` 权限 `0700`；启动时不存在备份或最新备份超过 24h 立即补备，此后按 `BACKUP_INTERVAL_MS` 检查；仅清理匹配命名且超过 `BACKUP_RETENTION_DAYS` 的过期备份，备份失败只记脱敏日志且不破坏旧备份。
+- **密钥分离提示**：未显式提供 `ENCRYPTION_KEY`（使用本地主密钥文件）或未设置 `ACCESS_PASSWORD` 时启动日志输出脱敏警告（不含任何密钥字符）；生产环境应显式注入 `ENCRYPTION_KEY` 并离线备份，同时启用 `ACCESS_PASSWORD`。
+
+---
+
+## 6. HTTP API 与访问控制
+
+所有接口前缀 `/api`，响应为 JSON，错误体统一为：
+
+```json
+{ "error": { "code": "ERROR_CODE", "message": "Readable message", "details": {} } }
+```
+
+| 方法与路径 | 说明 |
+| :--- | :--- |
+| `GET /api/health` | 健康检查 `{ status: "ok" }` |
+| `GET/POST /api/wallets` | 钱包列表 / 新增钱包（`name, address, privateKey`） |
+| `GET/PATCH/DELETE /api/wallets/:id` | 钱包详情 / 编辑（名称、地址、私钥可选）/ 删除（同步移除关联任务与币种集合，保留历史日志） |
+| `GET /api/wallets/:id/dashboard` | 钱包看板核心数据（4s 缓存；上游失败时在已有缓存下返回 stale + warning） |
+| `GET /api/wallets/:id/fills` | 成交历史（8s 缓存），查询参数 `page, pageSize, startTime, endTime`（毫秒时间戳） |
+| `GET/POST /api/tasks` | 任务列表 / 创建任务（`walletId, leaderAddress, mode, ratio, maxNotionalUsd, maxLeverage, maxSlippage`，可选 V2 字段 `sizingMode, maxTotalNotionalUsd, coinWhitelist, coinBlacklist, maxPriceDriftPct, maxDrawdownPct`） |
+| `GET/PATCH /api/tasks/:id` | 任务详情 / 更新配置（运行中可热更新比例/上限/杠杆/滑点及全部 V2 风控参数并触发 `param_change` 对账；切换 Leader 或模式要求 stopped） |
+| `POST /api/tasks/:id/{start,pause,resume,stop}` | 生命周期操作；`stop` 可带 `{ "closePositions": true }` 进入平仓；启动/成功停止清空回撤高水位，暂停/恢复保留 |
+| `GET /api/tasks/:id/comparison` | 跟单对比行（含锁定标记，`targetReason: ok / locked / market_unavailable / equity_unavailable`，并返回 `sizingMode` 与 `effectiveRatio`） |
+| `GET /api/tasks/:id/quality` | 跟单质量聚合（`orderAttempts`、`filledCount`、`partialCount`、`failedCount`、`skippedCount`、`fillRate`、`avgSlippageBps`、`avgLatencyMs`、`p50LatencyMs`、`p95LatencyMs`、`sampleSize`、`windowStart/windowEnd`、`updatedAt`）；任务不存在 404 |
+| `GET /api/logs` | 执行日志分页，筛选参数 `taskId, walletId, coin, result, triggerSource, page, pageSize` |
+| `POST /api/emergency/kill-all` | 餷急全停：并行停止所有 `running` / `paused` 任务并平仓，返回 `{ results, total, succeeded, failed }`（受认证与写请求安全防护约束） |
+
+**安全中间件（`server/src/http/security.ts`）**：
+
+- 可选 HTTP Basic Auth；密码比较对两侧做 SHA-256 摘要后 `timingSafeEqual`，避免长度侧信道。
+- 认证失败按 IP 渐进限速：窗口内累计 5 次失败后返回 `429` + `Retry-After`（首次 30 秒，后续翻倍，上限 300 秒），封禁期间即使密码正确也返回 429。
+- 所有请求校验 `Host` 白名单（仅回环与显式配置的监听主机）；写接口进一步校验 `Origin` 同源、拒绝 `Origin: null` 与 `Sec-Fetch-Site: cross-site`。
+- 写接口若携带请求体只接受 `application/json`（否则 `415`），无请求体的生命周期操作允许空体。
+- 全站响应设置 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+- 静态资源与页面由服务端从 `web/dist` 同源托管，同样受上述认证与 Host 校验保护。
+
+---
+
+## 7. 持久化与安全设计
+
+### 7.1 SQLite 表
+
+数据库文件位于 `/app/data/app.db`（本地运行时在进程工作目录 `data/`），启动时设置 WAL、`synchronous=FULL`、`busy_timeout=5000`；应用层通过嵌套 savepoint 的 `transaction()` 保证原子性。
+
+| 表 | 用途与关键约束 |
+| :--- | :--- |
+| `wallets` | Follower 钱包：`UNIQUE(address)`、`is_subaccount`、AES-256-GCM 密文 `encrypted_private_key` / `iv` / `auth_tag` |
+| `copy_tasks` | 每钱包一个任务（`UNIQUE(wallet_id)`）；配置、状态（`stopped/running/paused/closing`）、`lock_baseline_ts`、`close_error`，以及 V2 风控列 `sizing_mode, max_total_notional_usd, coin_whitelist, coin_blacklist, max_price_drift_pct, max_drawdown_pct, peak_equity_usd`（启动时幂等补列） |
+| `locked_coins` | `(task_id, coin)` 主键；`new_only` 锁定币种与 `locked_at` |
+| `followed_coins` | `(task_id, coin)` 主键；已跟随币种与 `added_at` |
+| `order_intents` | 订单意图状态机与持久化 `cloid`；活动状态 `(wallet_id, coin)` 部分唯一索引保证互斥；`failure_kind` 记录失败分类 |
+| `execution_logs` | 只追加执行日志（含 `wallet_name` 快照，删钱包不删日志）；`task_id/wallet_id/created_at` 索引 |
+
+### 7.2 私钥与日志保护
+
+- 私钥使用 AES-256-GCM（每行随机 12 字节 IV + 认证标签）加密；主密钥来自 `ENCRYPTION_KEY` 或首次启动自动生成到 `.master.key`（临时文件 + 原子 rename，权限 `0600`），并以 `.master-key-check.json` 做启动自检，密钥不匹配直接失败退出。
+- 私钥仅在构造签名器的瞬间于内存解密；API 响应使用显式白名单，绝不返回密文或明文。
+- Pino 日志与错误消息统一脱敏（敏感键名、64 位十六进制串、Bearer / Basic 头）；钱包服务会清洗上游错误中的私钥文本。
+- `.gitignore` 与 `.dockerignore` 排除 `.env`、`data/`、`*.db*`、`*.key` 等敏感文件。
+
+### 7.3 运维备份、密钥分离与告警脱敏
+
+- 启动时若使用自动本地主密钥文件（未显式设置 `ENCRYPTION_KEY`）或未设置 `ACCESS_PASSWORD`，结构化日志输出脱敏警告（不含任何密钥字符），见 `collectStartupWarnings`。
+- SQLite 热备默认写入数据目录下 `backups/`（`app-YYYYMMDD-HHmmss.db`，权限 `0600`），目录默认 `0700`；备份文件与主库一致可读，超过 `BACKUP_RETENTION_DAYS` 的匹配备份被清理，文件名/临时文件/失败日志均不含密钥或告警 token。
+- 告警内容对 Telegram token、完整 Webhook URL、敏感键名、私钥/64 位十六进制串与 Bearer/Basic 头做清洗；发送失败只记录 channel/key/错误摘要的脱敏警告，不记录请求 URL 或完整 payload。
+
+---
+
+## 8. 测试与验证
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+当前自动化结果：**36 个测试文件、247 个用例全部通过**（全离线，使用假交易所、假时钟、内存 SQLite）。
+
+**需求到测试覆盖清单（单命令 `npm test` 覆盖）**：
+
+| 覆盖项 | 测试文件 | 关键断言 |
+| :--- | :--- | :--- |
+| 计算器 / 跟单规则 | `calculator.test.ts` | 比例目标、向零取整、单币种上限、最小金额与全平豁免、IOC 滑点边界、两步反手拆腿、价格/数量精度 |
+| 加密与主密钥 | `crypto.test.ts` | AES-256-GCM 加解密、随机 IV、篡改检测、主密钥 0600/自检 |
+| Nonce 与限频 | `rateLimiter.test.ts` | 同毫秒并发严格递增 Nonce、按 Signer 隔离、交易优先令牌桶 |
+| 同币种互斥与意图状态机 | `orderIntents.test.ts`、`db.test.ts`、`orderExecution.test.ts` | 活动意图部分唯一索引、`prepared→submitting→acked/uncertain/rejected→settled`、重复 `cloid`/鉴权分类、`orderStatus`/`unknownOid` 查证、默认禁止重放 |
+| 锁定与解锁 | `coinSets.test.ts` | `new_only` 启动快照与基线时间、WS 丢弃 snapshot、历史成交不解锁、`startPosition+signedSize==0` 解锁、翻向不解锁、跟随集合维护 |
+| 调度与并发 | `walletScheduler.test.ts`、`reconcileCoordinator.test.ts` | 200ms 防抖 / 600ms 上限、减仓 Phase A 先行、加仓 Phase B 逐个重算、新减仓快车道丢弃未发加仓 |
+| 退避与失败安全 | `orderBackoff.test.ts`、`taskRunner.test.ts` | 减仓免退避、仅 `api/auth` 退避、读取失败中止不误平、反手两腿与权益仓位确认 |
+| 生命周期与启动恢复 | `taskLifecycle.test.ts`、`startup.test.ts`、`runtime.test.ts` | 启停/暂停/恢复/`closing` 继续平仓与失败保持、启动先恢复意图再对账、WS 触发与 25s 定时/重连；Runtime 周期卡顿 >45s 强重连补漏与 WS 断连 >60s 告警/恢复重置 |
+| 交易所适配 | `hlAdapter.test.ts`、`marketCache.test.ts`、`leaderHub.test.ts`、`latency.test.ts` | 角色校验/子账户 `vaultAddress`、授权 Agent 到期时间（含过期/未找到/所有者自身）、统一账户余额、行情缓存与主永续过滤、共享 WS 心跳重连/最新成交价查询、延迟非负 |
+| HTTP / 看板 / 日志口径 | `walletRoutes.test.ts`、`taskRoutes.test.ts`、`dashboardRoutes.test.ts`、`comparisonLogs.test.ts`、`security.test.ts`、`app.test.ts` | 钱包/任务 CRUD 与 409/400 映射、余额四类口径与统一账户去重、成交排序分页去重、对比并集与锁定行、日志筛选/去噪、认证/限速/CSRF 防护与静态资源 |
+| 配置与日志脱敏 | `config.test.ts`、`logger.test.ts`、`startupWarnings.test.ts` | 环境变量校验不回显密钥、V2 告警/备份默认值、敏感键/十六进制密钥/Bearer/Basic 脱敏、自动主密钥/无访问密码启动警告 |
+| V2 迁移与任务风控配置 | `v2Migration.test.ts`、`v2TaskConfig.test.ts` | V1 库幂等补列与默认值、CHECK 约束、V2 字段校验/清除/热更新与峰值重置 |
+| V2 风控门控与熔断 | `v2EquitySizing.test.ts`、`v2RiskControls.test.ts` | 净值比例与净值不可用安全中止、币种白/黑名单与减仓豁免、总敞口上限与减仓释放额度/行情缺失保守跳过、防追高买卖方向/边界/entryPx 回退/无参考价放行、峰值初始化/更新/触发熔断平仓与失败保持 closing、关键事件告警（拒绝/偏差 >90s/回撤/平仓失败） |
+| V2 紧急全停与质量 | `emergency.test.ts`、`quality.test.ts` | 并行停止 running/paused、失败隔离与汇总、无活跃任务空结果、认证/跨站/Content-Type 防护；质量聚合计数、跳过不计分母、空样本 null、最近秩分位数、404 |
+| V2 告警、临期与备份 | `alertNotifier.test.ts`、`walletHealthMonitor.test.ts`、`backupService.test.ts` | Telegram/Webhook payload 与密钥/URL/私钥脱敏、节流（含失败后仍节流）、超时与通道失败隔离；Agent 48h 临期/过期告警、所有者不告警、读取失败隔离；`VACUUM INTO` 可读备份/ `0600` 权限、24h 补备、7 天清理、不可写失败保护旧备份 |
+
+**UI 手工验证（模拟 API + ego-browser）**：在 390×844（DPR 2）与 1280×900 视口验证了钱包新增后 DOM/HTML 不含私钥、任务创建→启动→暂停→恢复→停止并平仓、V2 风控字段（仓位模式/总敞口/白黑名单/防追高/回撤阈值）创建与展示、看板时间筛选与分页、对比锁定行及净值不可用展示、日志筛选/分页与两腿反手/拒单/风控原因可读；测量了主文本/按钮/卡片对比度（≥ 6.89:1）与移动端无页面级横向溢出。V2 补充验证（390×844）：顶栏与任务页「紧急全停」入口打开二次确认弹窗（宽 358px，左右边距 16px，焦点自动落在「取消」），确认后分别展示成功/部分失败摘要与逐任务错误；「质量」页签展示低样本提示、指标切换与失败时保留旧数据并提示重试；6 个页签全部在视口内可见，`document.documentElement.scrollWidth === innerWidth === 390`。
+
+---
+
+## 9. 已知限制、验收进度与未实现项
+
+### 9.1 实现边界与已知限制
+
+1. **Follower 手动操作**：非跟随币种不会被触碰；跟随币种上手动加减仓会在下一轮对账（≤ 25 秒）被纠正回目标仓位。
+2. **运行中限制**：切换 Leader 或 `mode` 需先停止任务；修改钱包地址/私钥、删除钱包要求任务 stopped、无活动意图且无非零跟随仓位。
+3. **停机期间「平仓再重开」**：`new_only` 锁定币种若在停机期间被 Leader 平仓归零并重新开仓，重启后按 Leader 当前非零仓位保持锁定（不误解锁）。
+4. **`closing` 失败恢复**：停止并平仓失败会保持 `closing` 状态与 `close_error`；当前没有单独的 HTTP 重试端点，按设计在下次启动时由 `StartupService` 自动继续尝试。
+5. **未知订单不自动重放**：`orderStatus` 返回 `unknownOid` 等情况保持 `uncertain`，默认 `allowCloidReplay = false`，等待查证或人工处理；测试网 `cloid` 探针（任务 1.1）尚未完成，因此未开启同参重放宽限。
+6. **单机边界**：SQLite + 进程内锁，仅面向单用户单容器；未实现多实例高可用，告警与备份为单机本地能力。
+7. **UI 与刷新**：看板与对比 5 秒轮询（≤ 10 秒要求），日志 8 秒轮询，质量页 8 秒轮询；上游失败时保留上次缓存/数据并显示 stale/warning，限流时看板降级不影响交易通道。
+8. **V2 风控与运维边界**：风控参数默认全部关闭/不限以保持 V1 行为；质量统计聚合任务全量历史（不提供时间范围筛选）；持续偏差跟踪状态保存在进程内，重启后计时重置（偏差仍存在时会重新累计 90s）；告警通道未配置时为静默 no-op；备份目录不可写只记录错误日志而不影响交易，旧备份保持完整；`/api/emergency/kill-all` 仅停 running/paused 任务（`closing` 任务仍按原恢复语义处理）。
+
+### 9.2 V2 实盘增强（已实现，默认关闭/兼容 V1）
+
+原 README 设计阶段规划的六项 Phase 5 / V2 增强已在 change `v2-production-risk-controls` 中完成并接入生产入口：
+
+1. 净值比例跟单（`sizingMode=equity_ratio`，净值缺失安全中止）；
+2. 单钱包总敞口上限、币种白/黑名单、防追高价格偏离保护；
+3. 高水位最大回撤自动熔断与全局一键紧急全平（Kill Switch）；
+4. 成交滑点/延迟统计分析与控制台「质量」页；
+5. Telegram / Webhook 主动告警、API Wallet 48h 临期/过期预警、周期循环卡顿与 WS 断连监控；
+6. 主密钥显式分离启动警告与 SQLite 每日自动热备（`VACUUM INTO` + 7 天保留）。
+
+V1 数据库启动时幂等补充新列，未配置 V2 字段的旧任务行为不变；`.env.example` 与 `docker-compose.yml` 已同步告警/备份环境变量。
+
+### 9.3 验收进度与已记录证据
+
+**已离线验证**：
+
+- 计算器、加密、Nonce、互斥、意图状态机、锁定/解锁、调度、退避、启动恢复、API、安全中间件、Runtime 与全部 V2 风控/运维能力自动化测试：`npm test` → **36 个测试文件 / 247 个用例通过**。
+- 构建与静态托管：`npm run typecheck`、`npm run build` 通过；构建产物由 Fastify 同源托管并受 Host / Basic Auth 保护。
+- **V2 风控与运维离线证据**：`v2Migration`/`v2TaskConfig`/`v2EquitySizing`/`v2RiskControls`/`emergency`/`quality`/`alertNotifier`/`walletHealthMonitor`/`backupService`/`startupWarnings` 等测试验证了默认旁路、净值比例与净值不可用不误平、币种过滤减仓豁免、总敞口上限与同轮减仓释放、防追高方向/边界/无参考价、回撤阈值熔断与平仓失败保持 closing、并行 Kill Switch 失败隔离、质量最近秩分位数、告警脱敏/节流/超时隔离、Agent 临期/过期告警、卡顿 >45s 强重连与 WS 断连 >60s 告警重置、热备 `0600`/24h 补备/7 天清理/失败保护旧备份；UI 在 390×844 实测无横向溢出且 6 页签可见。
+- **AC-01 全新 Docker 启动（2026-12-23 实测）**：
+  - 命令：`cp .env.example .env && docker compose up -d --build`；
+  - 结果：`docker compose up -d --build` 返回 0，构建耗时 **46s**；容器 `case-study-app-1` 健康状态 `healthy`；`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`，静态 CSS 资源 `200`；响应头 `Cache-Control: no-store`；伪造 Host 请求 → `403`。
+  - 开启 `ACCESS_PASSWORD` 后重新 `docker compose up -d`：容器 `HEALTHCHECK` 仍为 `healthy`（健康检查自动携带 Basic 凭据），未认证访问 `/api/health` 与 `/` → `401`，携带正确凭据 → `200`。
+  - 测试完成后已删除临时 `.env` 并 `docker compose down`。
+- **V2 Docker 重建启动实测（2026-12-23，含既有数据卷）**：
+  - 命令：`docker compose up -d --build` → 返回码 0，镜像 `hl-copy-trader:local` 重建后容器 `case-study-app-1` 为 `Up (healthy)`，端口仍仅绑定 `127.0.0.1:3000`。
+  - 接口验证：`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`；`POST /api/emergency/kill-all`（空体）→ `200 {"results":[],"total":0,"succeeded":0,"failed":0}`；`GET /api/tasks/1/quality` → `404 TASK_NOT_FOUND`；响应含 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+  - 启动日志（脱敏检查）：出现 `Master key separation warning`（`masterKeySource=file`，无任何密钥字符）与 `ACCESS_PASSWORD is not set` 警告；`database backup created` 输出备份文件名但不含敏感内容；`alertsEnabled:false`；`copy runtime started` 与 `server listening`。
+  - 热备验证：容器内 `/app/data/backups` 权限 `drwx------`（`0700`），生成 `app-20261223-151456.db` 权限 `-rw-------`（`0600`）。
+  - 浏览器手工验证（模拟 API + ego-browser，390×844 DPR 2）：新建任务表单展示并成功提交 V2 字段（净值比例、总敞口 $2,500、币种白/黑名单、防追高 2%、回撤熔断 15%），任务卡片正确展示风险摘要，`scrollWidth === innerWidth === 390`；质量页低样本提示/切换/失败保留旧数据、紧急全停二次确认及成功/失败结果均已验证。
+- **AC-20 私钥零泄露（离线与模拟 API 范围实测）**：
+  - 自动化测试 `walletRoutes.test.ts`：新增/编辑/失败错误响应不含私钥明文、裸 64 位串、密文或 IV 字段；数据库行中 `encrypted_private_key` 不含明文私钥；上游错误中夹带私钥时返回给客户端的错误已清洗。`logger.test.ts`：Pino 日志对私钥、密码、Token 与 Authorization 头脱敏。
+  - 浏览器手工验证（模拟 API）：私钥输入框为 `type=password`，保存后输入框即从 DOM 移除；保存后的页面文本与完整 HTML 均不含输入的测试私钥；后端响应白名单也不返回私钥。
+  - 构建产物页面与静态资源不含任何运行时注入的私钥数据。
+
+**待完成（受资金/测试钱包条件阻塞）**：
+
+- **任务 1.1 测试网 `cloid` / `orderStatus` 探针**：测试网账户调用 `/drip` 返回原始错误 `Cannot claim drip because user ... does not exist on mainnet.`；尝试通过 API Wallet 授权时返回 `Must deposit before performing actions`。HL 主网充值最低门槛为 5 USDC，当前按约定不充值真实资金，因此探针未执行。
+- **任务 8.3 测试网端到端冒烟**：依赖任务 1.1 的可用测试网资金账户，尚未执行（未以模拟结果冒充测试网结果）。
+- **任务 8.4 AC-01～AC-20 全量逐条验收**：AC-01 与 AC-20 的离线/容器范围已验证并记录于上；其余涉及真实链上账户、真实行情与真实下单的 AC-02～AC-19 需在测试网/主网资金环境逐条验收，暂未执行，亦未将离线测试作为主网资金验收结论。
+
+---
+
+## 10. 实际投入时间
+
+> 记录截至当前 V2 离线实现与验证阶段（AI 辅助开发；不包含等待真实资金/测试网充值时间）。
+
+| 阶段 | 实际耗时（约） |
+| :--- | :---: |
+| 需求梳理、OpenSpec 设计与架构约定 | 0.5h |
+| 工程骨架、配置、加密、SQLite、日志与 Docker | 0.6h |
+| 交易所适配、行情缓存、WS 中枢与意图/调度/恢复引擎 | 1.6h |
+| REST API、看板/对比/日志服务与安全中间件 | 0.6h |
+| React 控制台（F1–F5）与响应式界面验证 | 0.7h |
+| 自动化测试补充与 README 文档 | 0.4h |
+| V2 风控/运维后端、控制台页签、告警备份与验证 | 2.1h |
+| **合计（离线实现与验证）** | **约 6.7h** |
+
+> 剩余实盘验收（测试网/主网 AC-01～AC-20）需在获得可用测试钱包与真实资金环境后补记耗时与证据。
+
+---
+
+## 11. 安全披露与许可
+
+- 漏洞报告请使用 GitHub **Security → Report a vulnerability** 私密渠道，不要公开披露敏感细节或粘贴密钥：见 [SECURITY.md](SECURITY.md)。
+- 密钥与敏感数据约定、访问控制与依赖供应链说明见 [SECURITY.md](SECURITY.md) 与本 README 第 7 节。
+- 本项目以 [MIT License](LICENSE) 发布。
