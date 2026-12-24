@@ -1,5 +1,9 @@
 # Hyperliquid 个人版跟单系统（Hyperliquid Copy Trader）
 
+[![CI](https://github.com/kevalin/hyperliquid-copy-trader/actions/workflows/ci.yml/badge.svg)](https://github.com/kevalin/hyperliquid-copy-trader/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-24.x-5FA04E?logo=node.js&logoColor=white)](.nvmrc)
+
 单用户、自托管的 Hyperliquid 永续合约跟单 Web 应用：在本地用浏览器管理多个自有钱包（Follower），按比例跟随一个或多个 Leader 地址的主永续合约交易。  
 单个 Node.js 容器 + SQLite，零外部数据库 / Redis / MQ 依赖，可通过 `docker compose` 一键启动。
 
@@ -8,6 +12,22 @@
 
 > **UI 视觉方向（用户显式偏好）**  
 > 控制台采用 **Linear 参考**的深色工作台语言：近黑中性画布、发丝边框、8px 卡片、紧凑 11–13px 数据字阶与 indigo 强调色。该偏好显式覆盖早期青绿/蓝灰「冷静对账工作台」方向；取舍是更弱的卡片边界与更高的桌面信息密度，并以文字化状态、可读对比度（正文 ≥4.5:1）、≥3:1 控件边界/焦点环、44px 移动触控目标和完整字段移动记录卡补足可用性。详见 `docs/ui/hyperliquid-copy-console-design-spec.md`。
+
+---
+
+## 目录
+
+1. [范围与核心功能](#1-范围与核心功能)
+2. [快速启动](#2-快速启动)
+3. [技术栈与代码结构](#3-技术栈与代码结构)
+4. [架构与数据流](#4-架构与数据流)
+5. [跟单规则与实现细节](#5-跟单规则与实现细节)
+6. [HTTP API 与访问控制](#6-http-api-与访问控制)
+7. [持久化与安全设计](#7-持久化与安全设计)
+8. [测试与验证](#8-测试与验证)
+9. [已知限制、验收进度与未实现项](#9-已知限制验收进度与未实现项)
+10. [实际投入时间](#10-实际投入时间)
+11. [安全披露与许可](#11-安全披露与许可)
 
 ---
 
@@ -481,3 +501,11 @@ V1 数据库启动时幂等补充新列，未配置 V2 字段的旧任务行为�
 | **合计（离线实现与验证）** | **约 6.7h** |
 
 > 剩余实盘验收（测试网/主网 AC-01～AC-20）需在获得可用测试钱包与真实资金环境后补记耗时与证据。
+
+---
+
+## 11. 安全披露与许可
+
+- 漏洞报告请使用 GitHub **Security → Report a vulnerability** 私密渠道，不要公开披露敏感细节或粘贴密钥：见 [SECURITY.md](SECURITY.md)。
+- 密钥与敏感数据约定、访问控制与依赖供应链说明见 [SECURITY.md](SECURITY.md) 与本 README 第 7 节。
+- 本项目以 [MIT License](LICENSE) 发布。
