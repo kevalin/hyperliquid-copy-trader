@@ -256,8 +256,8 @@ flowchart TD
 
 ### 5.1 目标仓位、取整与上限
 
-- 目标仓位 $T_c = \operatorname{trunc}_{sz}(L_c \times ratio)$，全部使用 `decimal.js` 且数量按 `szDecimals` **向零截断**（`ROUND_DOWN`），避免放大敞口。
-- 单币种名义上限按**目标总持仓**约束：若 $|T_c| \times markPx > maxNotionalUsd$，将目标数量截断到 $maxNotionalUsd / markPx$ 并保留方向。配置创建时要求 `maxNotionalUsd >= 10`。
+- 目标仓位 `T_c = trunc_sz(L_c × ratio)`，全部使用 `decimal.js` 且数量按 `szDecimals` **向零截断**（`ROUND_DOWN`），避免放大敞口。
+- 单币种名义上限按**目标总持仓**约束：若 `|T_c| × markPx > maxNotionalUsd`，将目标数量截断到 `maxNotionalUsd / markPx` 并保留方向。配置创建时要求 `maxNotionalUsd >= 10`。
 - 仅处理主永续市场：过滤现货 `@...`、HIP-3 含 `:` 或 `/` 的市场与 `isDelisted` 合约；已退市但 Follower 仍有残仓时允许向 0 平仓。
 
 ### 5.2 IOC 价格、滑点与数量精度
@@ -268,7 +268,7 @@ flowchart TD
 
 ### 5.3 最小下单额（10 USD）与全平豁免
 
-- 正常开/加/减仓若 $|\Delta_c| \times markPx < 10$，跳过并记录 `skipped / below_min_notional`。
+- 正常开/加/减仓若 `|Δ_c| × markPx < 10`，跳过并记录 `skipped / below_min_notional`。
 - 目标仓位为 0 且 Follower 仍有仓位时，豁免 10 USD 门槛，按全部剩余数量下 `reduceOnly: true` 的 IOC 平仓单。
 
 ### 5.4 杠杆与保证金模式
@@ -278,10 +278,10 @@ flowchart TD
 
 ### 5.5 反手（两步法）
 
-- 当 $F_c$ 与 $T_c$ 异号时拆成两条 leg：
+- 当 `F_c` 与 `T_c` 异号时拆成两条 leg：
   1. `flip_close`：`reduceOnly: true` IOC 单平掉旧方向仓位，独立记日志；
   2. 确认旧仓清零后，`syncLeverage` 设置杠杆/保证金模式；
-  3. `flip_open`：按新方向开 $|T_c|$，独立记日志与 `cloid`。
+  3. `flip_open`：按新方向开 `|T_c|`，独立记日志与 `cloid`。
 - 若反手后的新方向名义金额低于 10 USD，仅完成平仓并记录跳过开仓原因。
 
 ### 5.6 锁定、跟随集合与防误平
@@ -496,7 +496,7 @@ V1 数据库启动时幂等补充新列，未配置 V2 字段的旧任务行为�
   - 接口验证：`GET /api/health` → `200 {"status":"ok"}`；`GET /` → `200`，标题 `<title>Hyperliquid 跟单控制台</title>`；`POST /api/emergency/kill-all`（空体）→ `200 {"results":[],"total":0,"succeeded":0,"failed":0}`；`GET /api/tasks/1/quality` → `404 TASK_NOT_FOUND`；响应含 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
   - 启动日志（脱敏检查）：出现 `Master key separation warning`（`masterKeySource=file`，无任何密钥字符）与 `ACCESS_PASSWORD is not set` 警告；`database backup created` 输出备份文件名但不含敏感内容；`alertsEnabled:false`；`copy runtime started` 与 `server listening`。
   - 热备验证：容器内 `/app/data/backups` 权限 `drwx------`（`0700`），生成 `app-20261223-151456.db` 权限 `-rw-------`（`0600`）。
-  - 浏览器手工验证（模拟 API + ego-browser，390×844 DPR 2）：新建任务表单展示并成功提交 V2 字段（净值比例、总敞口 $2,500、币种白/黑名单、防追高 2%、回撤熔断 15%），任务卡片正确展示风险摘要，`scrollWidth === innerWidth === 390`；质量页低样本提示/切换/失败保留旧数据、紧急全停二次确认及成功/失败结果均已验证。
+  - 浏览器手工验证（模拟 API + ego-browser，390×844 DPR 2）：新建任务表单展示并成功提交 V2 字段（净值比例、总敞口 2,500 USD、币种白/黑名单、防追高 2%、回撤熔断 15%），任务卡片正确展示风险摘要，`scrollWidth === innerWidth === 390`；质量页低样本提示/切换/失败保留旧数据、紧急全停二次确认及成功/失败结果均已验证。
 - **AC-20 私钥零泄露（离线与模拟 API 范围实测）**：
   - 自动化测试 `walletRoutes.test.ts`：新增/编辑/失败错误响应不含私钥明文、裸 64 位串、密文或 IV 字段；数据库行中 `encrypted_private_key` 不含明文私钥；上游错误中夹带私钥时返回给客户端的错误已清洗。`logger.test.ts`：Pino 日志对私钥、密码、Token 与 Authorization 头脱敏。
   - 浏览器手工验证（模拟 API）：私钥输入框为 `type=password`，保存后输入框即从 DOM 移除；保存后的页面文本与完整 HTML 均不含输入的测试私钥；后端响应白名单也不返回私钥。
