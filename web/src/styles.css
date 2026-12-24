@@ -1543,6 +1543,15 @@ summary:focus-visible,
   align-items: end;
 }
 
+/* Keep row actions the same height as adjacent selects/inputs on desktop. */
+@media (min-width: 721px) {
+  .header-controls .btn,
+  .filter-form .filter-actions .btn,
+  .filter-form .action-row .btn {
+    min-height: 34px;
+  }
+}
+
 .filter-actions {
   display: flex;
   align-items: center;
