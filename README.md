@@ -235,6 +235,60 @@ flowchart TD
 
 所有触发最终收敛到同一条「读最新真相 → 算目标 → 调仓」路径，不维护本地影子仓位或本地余额账本：
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant HL as Hyperliquid L1
+    participant Hub as LeaderDataHub
+    participant Coord as Runtime 和 Coordinator
+    participant Run as TaskRunner
+    participant Sched as WalletScheduler
+    participant Int as OrderIntentManager
+    participant Adp as HLAdapter
+    participant DB as SQLite WAL
+    participant Alert as AlertNotifier
+
+    HL-->>Hub: WS userFills 增量推送 (过滤 isSnapshot)
+    Hub->>Coord: 成交事件回调 (更新参考价与归零解锁检查)
+    Note over Coord: 200ms 尾沿防抖 (600ms 最大等待)
+    Coord->>Run: runReconcile(ws_fill 或 25s 定时)
+
+    par 读取最新链上真相
+        Run->>Adp: getLeaderPositions 读取 Leader 最新持仓与净值
+    and
+        Run->>Adp: getAccountState 读取 Follower 最新账户状态
+    end
+    Note over Run: 任一侧读取失败或超时则中止本轮，绝不误平仓
+
+    Run->>DB: 更新 locked_coins 与 followed_coins
+    Run->>Run: 检查高水位回撤 (触发熔断则异步 stop 并告警)
+    Run->>Run: calculator 纯函数算单与 V2 风控门控
+
+    alt Phase A 风险退出 (reduceOnly / 平仓 / 反手第一腿)
+        Run->>Sched: 减仓快车道 (豁免退避，丢弃未发加仓)
+        Sched->>Int: 持久化 prepared -> submitting
+        Int->>Adp: placeIocOrder (cloid + 单例 Nonce)
+        Adp->>HL: POST /exchange order
+        HL-->>Adp: filled / partial / rejected / unknown
+    else Phase B 增加风险 (开仓 / 加仓 / 反手第二腿)
+        Run->>Sched: 按钱包门控串行入队
+        Sched->>Run: replanIncrease 提交前重读最新状态与总敞口
+        opt 首次开仓或反手换向
+            Run->>Adp: updateLeverage (同步杠杆与全逐仓)
+        end
+        Sched->>Int: 持久化 prepared -> submitting
+        Int->>Adp: placeIocOrder (cloid + 单例 Nonce)
+        Adp->>HL: POST /exchange order
+        HL-->>Adp: filled / partial / rejected / unknown
+    end
+
+    Int->>DB: 结算意图 (acked -> settled) 或保持 uncertain 待查证
+    Run->>DB: 追加写入 execution_logs (含延迟、滑点、cloid)
+    opt 鉴权或业务拒单 / 回撤熔断 / 偏差超 90s
+        Run-->>Alert: 非阻塞节流告警 (脱敏)
+    end
+```
+
 1. **触发来源**：
    - `LeaderDataHub` 收到某 Leader 的 `userFills` 增量成交 → 过滤 `isSnapshot` → 通过 `CopyRuntime` 监听器调用 `ReconcileCoordinator.markDirty(coin, ws_fill)`；
    - `ReconcileCoordinator` 按每任务 200ms 尾沿防抖 / 600ms 最大等待合并，flush 后调用 `TaskRunner.runReconcile({ triggerSource, triggeredAt })`；
@@ -249,6 +303,112 @@ flowchart TD
    - 反手拆成 `flip_close`（reduceOnly 平旧仓）→ `syncLeverage` → `flip_open`（开新方向）两条 leg，各自独立落日志；
    - `OrderIntentManager` 在 SQLite 中先持久化意图，再调用 `HLAdapter.placeIocOrder` 提交带 `cloid` 的 IOC 限价单；回执解析出 `filled` / `partial` / `rejected` / `unknown` 与失败分类；
    - 成交后 `TaskRunner` 等待 Follower 仓位反映成交量再结算意图（`acked → settled`），并写入只追加的 `execution_logs`；拒单（`auth/api`）、持续偏差 >90s、回撤熔断与平仓失败会投递告警（非阻塞、失败隔离）。
+
+### 4.3 模块边界与接口解耦
+
+跟单核心层仅依赖 `ExchangePort` 抽象端口，与 Hyperliquid SDK 彻底解耦，便于全离线单元测试与后续策略扩展：
+
+```mermaid
+classDiagram
+    direction LR
+
+    class TaskLifecycleService {
+        +start(taskId)
+        +pause(taskId)
+        +resume(taskId)
+        +stop(taskId, options)
+        +continueClosing(taskId)
+        +recoverClosingTasks()
+    }
+
+    class TaskRunner {
+        +runReconcile(opts)
+        +pause()
+        +resume()
+        +close()
+    }
+
+    class CoinSetManager {
+        +startSnapshot(taskId, positions, serverTime)
+        +reconcile(taskId, leaderPos, followerPos)
+        +getSets(taskId)
+    }
+
+    class WalletScheduler {
+        +enqueue(legs)
+        +pause()
+        +resume()
+        +waitForIdle()
+    }
+
+    class OrderIntentManager {
+        +createIntent(input)
+        +submitPrepared(intentId)
+        +settleAcked(intentId)
+        +recoverIntent(intentId)
+        +resolveUncertain(intentId)
+    }
+
+    class Calculator {
+        +computeEffectiveRatio(input)
+        +computeTargetPosition(input)
+        +planRebalance(input)
+        +computeLimitPrice(mid, slippage, side, szDec)
+        +formatQty(qty, szDec)
+    }
+
+    class ExchangePort {
+        <<interface>>
+        +verifyWalletRole(address, privateKey)
+        +getLeaderPositions(leaderAddress)
+        +getAccountState(address)
+        +updateLeverage(signer, coin, lev, isCross)
+        +placeIocOrder(signer, request)
+        +queryOrderStatus(userAddress, cloid)
+    }
+
+    class HLAdapter {
+        +verifyWalletRole(address, privateKey)
+        +getLeaderPositions(leaderAddress)
+        +getAccountState(address)
+        +placeIocOrder(signer, request)
+        +queryOrderStatus(userAddress, cloid)
+    }
+
+    class LeaderDataHub {
+        +subscribe(leaderAddress, listener)
+        +unsubscribe(leaderAddress, listener)
+        +getLatestFillPrice(leaderAddress, coin)
+        +forceReconnect()
+    }
+
+    class CopyRuntime {
+        +start()
+        +shutdown()
+        +activateTask(taskId)
+        +deactivateTask(taskId)
+        +periodicTick()
+        +handleReconnect(leaders)
+    }
+
+    class AlertNotifier {
+        +notify(event)
+    }
+
+    CopyRuntime --> LeaderDataHub : 共享单条 WS 订阅
+    CopyRuntime --> TaskLifecycleService : 驱动对账与恢复
+    TaskLifecycleService --> TaskRunner : 管理每任务实例
+    TaskRunner --> CoinSetManager : 维护锁定与跟随集合
+    TaskRunner --> Calculator : 纯函数算单
+    TaskRunner --> WalletScheduler : 先减仓后加仓调度
+    TaskRunner --> OrderIntentManager : 意图持久化与查证
+    TaskRunner --> ExchangePort : 依赖抽象端口
+    OrderIntentManager --> ExchangePort : 下单与 orderStatus 查证
+    HLAdapter ..|> ExchangePort : 实现
+    TaskRunner --> AlertNotifier : 非阻塞告警
+    TaskLifecycleService --> AlertNotifier : 平仓失败告警
+    CopyRuntime --> AlertNotifier : 卡顿与 WS 断连告警
+```
 
 ---
 
@@ -324,6 +484,81 @@ flowchart TD
 
 ### 5.10 状态机与平仓收尾
 
+#### 跟单任务生命周期状态机
+
+```mermaid
+stateDiagram-v2
+    direction LR
+
+    [*] --> stopped : 创建任务
+
+    stopped --> running : start
+    stopped --> stopped : PATCH 全量参数
+
+    running --> running : PATCH 热更新或重启恢复
+    running --> paused : pause
+    running --> stopped : stop 保留仓位
+    running --> closing : stop 并平仓或回撤熔断
+
+    paused --> running : resume 不重锁
+    paused --> stopped : stop 保留仓位
+    paused --> closing : stop 并平仓
+
+    closing --> stopped : 跟随仓位全部清零
+    closing --> closing : 失败保持 closing 下次启动继续平仓
+
+    note right of stopped
+        仅此状态可改 leader 与 mode
+        启动与成功停止均清空回撤高水位
+    end note
+
+    note right of closing
+        先等待未决订单意图落定
+        每币最多 3 次 IOC 补平重试
+    end note
+```
+
+#### 单币种锁定与跟随状态机
+
+```mermaid
+stateDiagram-v2
+    direction LR
+
+    [*] --> Untracked
+
+    Untracked --> Locked : new_only 启动时 Leader 持仓非零
+    Locked --> Untracked : WS 归零解锁或对账发现为零
+
+    Untracked --> Followed : sync 或新开仓纳入跟随
+    Followed --> Followed : 加减仓与偏差修复
+    Followed --> Closing : Leader 归零或任务进入 closing
+
+    Closing --> Closing : 部分成交等待补平
+    Closing --> Untracked : Leader 与 Follower 均确认清零
+```
+
+#### 订单意图状态机（`order_intents`）
+
+```mermaid
+stateDiagram-v2
+    direction LR
+
+    [*] --> prepared : createIntent 写入唯一活动意图
+
+    prepared --> submitting : submitPrepared 抢占发送
+    submitting --> acked : 回执 filled 或 partial
+    submitting --> rejected : 确定性拒单 auth 或 api
+    submitting --> uncertain : 超时或重复 cloid 或未知回执
+
+    acked --> settled : Follower 仓位已反映成交
+    uncertain --> acked : orderStatus 查证已成交或部分成交
+    uncertain --> rejected : orderStatus 查证终态未成交
+    uncertain --> uncertain : unknownOid 或查证失败 默认不重放
+
+    settled --> [*]
+    rejected --> [*]
+```
+
 - 任务状态：`stopped ↔ running ↔ paused`，停止并平仓进入 `closing`，所有跟随币种归零后转为 `stopped`；失败时保持 `closing` 并记录 `close_error`，下次启动由 `StartupService` 自动继续平仓。
 - `closing` 流程先等待该任务未决订单意图结算/查证，再对 `followed_coins` 逐币执行最多 3 次 `reduceOnly` IOC 平仓重试（默认间隔 500ms），确认仓位归零后清理币种集合并置为 `stopped`。
 - 修改 Leader、修改模式、修改钱包地址/私钥、删除钱包等要求任务处于 `stopped`、无活动订单意图且无非零跟随仓位（服务端返回 409/明确错误）。
@@ -376,7 +611,7 @@ flowchart TD
 | `GET /api/tasks/:id/comparison` | 跟单对比行（含锁定标记，`targetReason: ok / locked / market_unavailable / equity_unavailable`，并返回 `sizingMode` 与 `effectiveRatio`） |
 | `GET /api/tasks/:id/quality` | 跟单质量聚合（`orderAttempts`、`filledCount`、`partialCount`、`failedCount`、`skippedCount`、`fillRate`、`avgSlippageBps`、`avgLatencyMs`、`p50LatencyMs`、`p95LatencyMs`、`sampleSize`、`windowStart/windowEnd`、`updatedAt`）；任务不存在 404 |
 | `GET /api/logs` | 执行日志分页，筛选参数 `taskId, walletId, coin, result, triggerSource, page, pageSize` |
-| `POST /api/emergency/kill-all` | 餷急全停：并行停止所有 `running` / `paused` 任务并平仓，返回 `{ results, total, succeeded, failed }`（受认证与写请求安全防护约束） |
+| `POST /api/emergency/kill-all` | 紧急全停：并行停止所有 `running` / `paused` 任务并平仓，返回 `{ results, total, succeeded, failed }`（受认证与写请求安全防护约束） |
 
 **安全中间件（`server/src/http/security.ts`）**：
 
@@ -394,6 +629,114 @@ flowchart TD
 ### 7.1 SQLite 表
 
 数据库文件位于 `/app/data/app.db`（本地运行时在进程工作目录 `data/`），启动时设置 WAL、`synchronous=FULL`、`busy_timeout=5000`；应用层通过嵌套 savepoint 的 `transaction()` 保证原子性。
+
+> 下图连线为**应用层维护的逻辑关系**（未启用数据库级外键级联删除，以保留只追加审计日志 `execution_logs`）。
+
+```mermaid
+erDiagram
+    WALLETS {
+        integer id PK
+        text name
+        text address UK "Master or SubAccount"
+        integer is_subaccount "1 injects vaultAddress"
+        text encrypted_private_key "AES-256-GCM"
+        text iv "12B random IV"
+        text auth_tag "16B GCM tag"
+        integer created_at
+        integer updated_at
+    }
+
+    COPY_TASKS {
+        integer id PK
+        integer wallet_id UK "Ref wallets.id"
+        text leader_address "Leader 0x address"
+        text mode "sync or new_only"
+        text ratio "Decimal string"
+        text max_notional_usd "Per-coin cap"
+        integer max_leverage "Max leverage"
+        text max_slippage "Slippage ratio"
+        text sizing_mode "fixed_ratio or equity_ratio"
+        text max_total_notional_usd "Optional total cap"
+        text coin_whitelist "Optional JSON list"
+        text coin_blacklist "Optional JSON list"
+        text max_price_drift_pct "Optional anti-chase"
+        text max_drawdown_pct "Optional HWM breaker"
+        text peak_equity_usd "Tracked peak equity"
+        text status "stopped, running, paused, closing"
+        integer lock_baseline_ts "new_only baseline ms"
+        text close_error "Last close failure"
+        integer created_at
+        integer updated_at
+    }
+
+    LOCKED_COINS {
+        integer task_id PK "Ref copy_tasks.id"
+        text coin PK "Perp symbol"
+        integer locked_at
+    }
+
+    FOLLOWED_COINS {
+        integer task_id PK "Ref copy_tasks.id"
+        text coin PK "Perp symbol"
+        integer added_at
+    }
+
+    ORDER_INTENTS {
+        integer id PK
+        integer task_id "Ref copy_tasks.id"
+        integer wallet_id "Ref wallets.id"
+        text coin "Active unique with wallet_id"
+        text cloid UK "128-bit hex ID"
+        text kind "open, add, reduce, close, flip"
+        text trigger_source "Trigger source"
+        text side "buy or sell"
+        text qty "Unsigned decimal"
+        text limit_px "Limit price"
+        integer reduce_only "0 or 1"
+        text expected_before "Signed decimal"
+        text target_pos "Signed decimal"
+        text status "prepared to settled or rejected"
+        integer attempts
+        text last_error "Optional error"
+        text failure_kind "Optional error class"
+        integer last_probe_at "Last query ms"
+        integer order_id "HL oid"
+        text filled_qty "Filled decimal"
+        text avg_fill_px "Average fill px"
+        integer created_at
+        integer submitted_at
+        integer resolved_at
+    }
+
+    EXECUTION_LOGS {
+        integer id PK
+        integer task_id "Immutable ref"
+        integer wallet_id "Immutable ref"
+        text wallet_name "Snapshot"
+        text trigger_source "Trigger source"
+        text coin
+        text pos_before "Signed decimal"
+        text target_pos "Signed decimal"
+        text side "buy or sell"
+        text order_qty "Unsigned decimal"
+        text result "filled, partial, failed, skipped"
+        text reason "Error or skip reason"
+        text leader_px "Leader ref px"
+        text avg_fill_px "Follower avgPx"
+        text slippage_bps "Slippage in bps"
+        integer latency_ms "Submit minus fill ms"
+        text cloid "128-bit hex ID"
+        integer created_at
+    }
+
+    WALLETS ||--o| COPY_TASKS : "1 to 1 app tx"
+    COPY_TASKS ||--o{ LOCKED_COINS : "1 to N app tx"
+    COPY_TASKS ||--o{ FOLLOWED_COINS : "1 to N app tx"
+    COPY_TASKS ||--o{ ORDER_INTENTS : "1 to N active mutex"
+    WALLETS ||--o{ ORDER_INTENTS : "1 to N active mutex"
+    WALLETS ||--o{ EXECUTION_LOGS : "1 to N audit"
+    COPY_TASKS ||--o{ EXECUTION_LOGS : "1 to N audit"
+```
 
 | 表 | 用途与关键约束 |
 | :--- | :--- |
