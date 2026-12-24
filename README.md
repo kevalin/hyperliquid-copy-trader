@@ -17,6 +17,7 @@
 
 ## 目录
 
+- [界面预览（Mock 数据）](#界面预览mock-数据)
 1. [范围与核心功能](#1-范围与核心功能)
 2. [快速启动](#2-快速启动)
 3. [技术栈与代码结构](#3-技术栈与代码结构)
@@ -28,6 +29,30 @@
 9. [已知限制、验收进度与未实现项](#9-已知限制验收进度与未实现项)
 10. [实际投入时间](#10-实际投入时间)
 11. [安全披露与许可](#11-安全披露与许可)
+
+---
+
+## 界面预览（Mock 数据）
+
+> 以下截图由本地 mock API 生成，仅用于展示界面与交互状态；所有地址、余额、任务、持仓与日志均为演示数据，不包含真实密钥、账户或资金信息。
+
+### 桌面端（1280×900）
+
+![钱包看板 Mock 数据](docs/screenshots/desktop-dashboard.png)
+
+| 钱包管理 | 跟单任务 |
+| :---: | :---: |
+| ![钱包管理 Mock 数据](docs/screenshots/desktop-wallets.png) | ![跟单任务 Mock 数据](docs/screenshots/desktop-tasks.png) |
+| **跟单对比** | **跟单质量** |
+| ![跟单对比 Mock 数据](docs/screenshots/desktop-comparison.png) | ![跟单质量 Mock 数据](docs/screenshots/desktop-quality.png) |
+
+![执行日志 Mock 数据](docs/screenshots/desktop-logs.png)
+
+### 移动端（390×844 @2x）
+
+| 任务页 | 看板页 | 对比页 |
+| :---: | :---: | :---: |
+| ![移动端任务页](docs/screenshots/mobile-tasks.png) | ![移动端看板页](docs/screenshots/mobile-dashboard.png) | ![移动端对比页](docs/screenshots/mobile-comparison.png) |
 
 ---
 
