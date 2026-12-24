@@ -16,7 +16,7 @@ import {
   sideLabel,
   triggerSourceLabel,
 } from "../format";
-import { Alert, EmptyState } from "../ui";
+import { Alert, EmptyState, PageIcon } from "../ui";
 import { useMediaQuery } from "../useMediaQuery";
 
 interface LogsPanelProps {
@@ -183,22 +183,27 @@ export function LogsPanel({ tasks, wallets }: LogsPanelProps) {
   return (
     <section className="panel" aria-labelledby="logs-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="logs-heading" className="panel-title">
-            执行日志
-          </h1>
-          <p className="panel-subtitle">
-            每次实际下单、失败与跳过都会落库；反手两腿分别记录，私钥与签名不会出现在日志中。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="logs" />
+          <div className="panel-heading-copy">
+            <h1 id="logs-heading" className="panel-title">
+              执行日志
+            </h1>
+            <p className="panel-subtitle">
+              每次实际下单、失败与跳过都会落库；反手两腿分别记录，私钥与签名不会出现在日志中。
+            </p>
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => setRefreshTick((value) => value + 1)}
-          disabled={loading}
-        >
-          {loading ? "刷新中…" : "刷新"}
-        </button>
+        <div className="header-controls">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setRefreshTick((value) => value + 1)}
+            disabled={loading}
+          >
+            {loading ? "刷新中…" : "刷新"}
+          </button>
+        </div>
       </div>
 
       <form className="filter-form logs-filter" onSubmit={applyFilters}>

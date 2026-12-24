@@ -6,7 +6,7 @@ import {
   type Wallet,
 } from "../api";
 import { formatDateTime } from "../format";
-import { Alert, EmptyState } from "../ui";
+import { Alert, EmptyState, PageIcon } from "../ui";
 
 interface WalletsPanelProps {
   readonly wallets: Wallet[];
@@ -143,17 +143,22 @@ export function WalletsPanel({
   return (
     <section className="panel" aria-labelledby="wallets-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="wallets-heading" className="panel-title">
-            钱包管理
-          </h1>
-          <p className="panel-subtitle">
-            添加 follower 钱包，私钥仅在保存时提交并本地加密存储，之后不会回显。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="wallets" />
+          <div className="panel-heading-copy">
+            <h1 id="wallets-heading" className="panel-title">
+              钱包管理
+            </h1>
+            <p className="panel-subtitle">
+              添加 follower 钱包，私钥仅在保存时提交并本地加密存储，之后不会回显。
+            </p>
+          </div>
         </div>
-        <button type="button" className="btn btn-primary" onClick={openCreate}>
-          添加钱包
-        </button>
+        <div className="header-controls">
+          <button type="button" className="btn btn-primary" onClick={openCreate}>
+            添加钱包
+          </button>
+        </div>
       </div>
 
       {notice ? <Alert tone="success">{notice}</Alert> : null}

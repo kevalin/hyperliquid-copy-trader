@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api, friendlyError, type CopyTask, type QualityView } from "../api";
 import { formatDateTime, formatLatency } from "../format";
-import { Alert, EmptyState } from "../ui";
+import { Alert, EmptyState, PageIcon } from "../ui";
 
 const QUALITY_POLL_MS = 8_000;
 const LOW_SAMPLE_THRESHOLD = 10;
@@ -143,14 +143,17 @@ export function QualityPanel({ tasks, onGoToTasks }: QualityPanelProps) {
   return (
     <section className="panel" aria-labelledby="quality-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="quality-heading" className="panel-title">
-            跟单质量
-          </h1>
-          <p className="panel-subtitle">
-            基于历史执行日志聚合成交率、滑点与延迟；样本少于 {LOW_SAMPLE_THRESHOLD}{" "}
-            条时仅供参考，数据每 8 秒自动刷新。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="quality" />
+          <div className="panel-heading-copy">
+            <h1 id="quality-heading" className="panel-title">
+              跟单质量
+            </h1>
+            <p className="panel-subtitle">
+              基于历史执行日志聚合成交率、滑点与延迟；样本少于 {LOW_SAMPLE_THRESHOLD}{" "}
+              条时仅供参考，数据每 8 秒自动刷新。
+            </p>
+          </div>
         </div>
         <div className="header-controls">
           <div className="field field-inline">

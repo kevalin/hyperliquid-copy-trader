@@ -225,13 +225,43 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
-              H
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                focusable="false"
+              >
+                <path d="M4 8h3" />
+                <path d="M7 8c2.2-.8 4.1-1.7 5.6-3.3" />
+                <path d="M7 8c1.9 1.1 3.1 2.4 4.1 4.4" />
+                <circle cx="3.7" cy="8" r="1.7" fill="currentColor" stroke="none" />
+              </svg>
             </span>
             <div>
               <p className="brand-title">Hyperliquid 跟单控制台</p>
               <p className="brand-subtitle">个人版永续合约跟单 · 本地运行</p>
             </div>
           </div>
+          <nav className="nav" aria-label="控制台导航" role="tablist">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                id={`tab-${item.id}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                aria-controls={`panel-${item.id}`}
+                className={tab === item.id ? "nav-tab nav-tab-active" : "nav-tab"}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
           <div className="topbar-actions">
             <button
               ref={killTriggerRef}
@@ -254,22 +284,6 @@ export function App() {
                   : "检查中"}
             </span>
           </div>
-          <nav className="nav" aria-label="控制台导航" role="tablist">
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                id={`tab-${item.id}`}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                aria-controls={`panel-${item.id}`}
-                className={tab === item.id ? "nav-tab nav-tab-active" : "nav-tab"}
-                onClick={() => setTab(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
         </div>
       </header>
 

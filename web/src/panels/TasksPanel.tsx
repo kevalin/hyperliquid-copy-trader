@@ -15,7 +15,7 @@ import {
   shortenText,
   sidebarModeLabel,
 } from "../format";
-import { Alert, EmptyState, StatusBadge } from "../ui";
+import { Alert, EmptyState, PageIcon, StatusBadge } from "../ui";
 
 interface TasksPanelProps {
   readonly wallets: Wallet[];
@@ -276,15 +276,18 @@ export function TasksPanel({
   return (
     <section className="panel" aria-labelledby="tasks-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="tasks-heading" className="panel-title">
-            跟单任务
-          </h1>
-          <p className="panel-subtitle">
-            每个钱包最多配置一个任务。启动后按最新 Leader 仓位对账，停止并平仓只处理跟随币种。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="tasks" />
+          <div className="panel-heading-copy">
+            <h1 id="tasks-heading" className="panel-title">
+              跟单任务
+            </h1>
+            <p className="panel-subtitle">
+              每个钱包最多配置一个任务。启动后按最新 Leader 仓位对账，停止并平仓只处理跟随币种。
+            </p>
+          </div>
         </div>
-        <div className="action-row">
+        <div className="header-controls">
           <button
             type="button"
             className="btn btn-primary"

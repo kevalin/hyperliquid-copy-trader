@@ -15,7 +15,7 @@ import {
   positionSideLabel,
   sideLabel,
 } from "../format";
-import { Alert, EmptyState } from "../ui";
+import { Alert, EmptyState, PageIcon } from "../ui";
 import { useMediaQuery } from "../useMediaQuery";
 
 interface DashboardPanelProps {
@@ -183,13 +183,16 @@ export function DashboardPanel({
     return (
       <section className="panel" aria-labelledby="dashboard-heading">
         <div className="panel-header">
-          <div>
-            <h1 id="dashboard-heading" className="panel-title">
-              钱包看板
-            </h1>
-            <p className="panel-subtitle">
-              查看 follower 钱包的余额、持仓、挂单与成交历史，每 5 秒自动刷新。
-            </p>
+          <div className="panel-heading">
+            <PageIcon name="dashboard" />
+            <div className="panel-heading-copy">
+              <h1 id="dashboard-heading" className="panel-title">
+                钱包看板
+              </h1>
+              <p className="panel-subtitle">
+                查看 follower 钱包的余额、持仓、挂单与成交历史，每 5 秒自动刷新。
+              </p>
+            </div>
           </div>
         </div>
         <EmptyState
@@ -217,13 +220,16 @@ export function DashboardPanel({
   return (
     <section className="panel" aria-labelledby="dashboard-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="dashboard-heading" className="panel-title">
-            钱包看板
-          </h1>
-          <p className="panel-subtitle">
-            余额、持仓、挂单与成交历史每 5 秒自动刷新；刷新失败时保留最近一次数据。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="dashboard" />
+          <div className="panel-heading-copy">
+            <h1 id="dashboard-heading" className="panel-title">
+              钱包看板
+            </h1>
+            <p className="panel-subtitle">
+              余额、持仓、挂单与成交历史每 5 秒自动刷新；刷新失败时保留最近一次数据。
+            </p>
+          </div>
         </div>
         <div className="header-controls">
           <div className="field field-inline">

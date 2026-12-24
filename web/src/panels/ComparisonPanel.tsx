@@ -11,7 +11,7 @@ import {
   formatSigned,
   sidebarModeLabel,
 } from "../format";
-import { Alert, EmptyState, StatusBadge } from "../ui";
+import { Alert, EmptyState, PageIcon, StatusBadge } from "../ui";
 
 interface ComparisonPanelProps {
   readonly tasks: CopyTask[];
@@ -101,13 +101,16 @@ export function ComparisonPanel({
     return (
       <section className="panel" aria-labelledby="comparison-heading">
         <div className="panel-header">
-          <div>
-            <h1 id="comparison-heading" className="panel-title">
-              跟单对比
-            </h1>
-            <p className="panel-subtitle">
-              对比 Leader 仓位、目标仓位与 Follower 实际仓位，锁定币种会明确标注且不执行调仓。
-            </p>
+          <div className="panel-heading">
+            <PageIcon name="comparison" />
+            <div className="panel-heading-copy">
+              <h1 id="comparison-heading" className="panel-title">
+                跟单对比
+              </h1>
+              <p className="panel-subtitle">
+                对比 Leader 仓位、目标仓位与 Follower 实际仓位，锁定币种会明确标注且不执行调仓。
+              </p>
+            </div>
           </div>
         </div>
         <EmptyState
@@ -133,13 +136,16 @@ export function ComparisonPanel({
   return (
     <section className="panel" aria-labelledby="comparison-heading">
       <div className="panel-header">
-        <div>
-          <h1 id="comparison-heading" className="panel-title">
-            跟单对比
-          </h1>
-          <p className="panel-subtitle">
-            集合为 Leader 主永续持仓、跟随集合与锁定集合的并集，每 5 秒刷新。
-          </p>
+        <div className="panel-heading">
+          <PageIcon name="comparison" />
+          <div className="panel-heading-copy">
+            <h1 id="comparison-heading" className="panel-title">
+              跟单对比
+            </h1>
+            <p className="panel-subtitle">
+              集合为 Leader 主永续持仓、跟随集合与锁定集合的并集，每 5 秒刷新。
+            </p>
+          </div>
         </div>
         <div className="header-controls">
           <div className="field field-inline">
